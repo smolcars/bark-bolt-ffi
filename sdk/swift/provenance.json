@@ -1,7 +1,7 @@
 {
-  "archive_sha256": "c198f7241ca025c94ce760424f59711119204f3dea7dabb04966f3d0d7e82e9d",
+  "archive_sha256": "6a1d887ecd32d1849f662d8f508443247a7c9bbb948d07564876afe3700f0725",
   "bark": "0.9.0",
-  "bark_revision": "bee6aeaeb303f6c3bc87f9ac1f005185238bbf11",
+  "bark_revision": "3682a3ff63b3bbfea29c7e2f2f57e097dc625103",
   "boltffi": "0.31.1",
   "files": {
     "FFI/discovery.c": "04bd35ec8619b7338d45d06da982daad26d980198e2a36704386226dcb1fe7ff",
@@ -13,9 +13,9 @@
   },
   "minimum_ios": "16.0",
   "minimum_macos": "13.0",
-  "package_sha256": "afba22149917063c45e14a6489f1bf5a90ea3cc21c4524e1d6419a88e75296de",
+  "package_sha256": "2d6b949d2882d31d0fcc35132c04954c10fe27da8a16f7274aaf82b2cf93d34d",
   "profile": "release",
   "rust": "1.99.1",
-  "source_sha256": "0c66d99aaefbc4f8acb79ea410c89f39d27e68c8e7515a7d587b827b13aa3104",
-  "version": "0.12.0"
+  "source_sha256": "db5ea2b03899f56e7ba90e5da79d7f9ddabf99ac1dd79bfa61e864e5ce12d333",
+  "version": "0.12.1-alpha.1"
 }
