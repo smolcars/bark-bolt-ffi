@@ -73,7 +73,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "ark-lib"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "async-trait",
  "bark-bitcoin-ext",
@@ -191,7 +191,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "bark-bitcoin-ext"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "async-trait",
  "bdk_bitcoind_rpc",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "bark-bolt-ffi"
-version = "0.12.0"
+version = "0.12.1-alpha.1"
 dependencies = [
  "anyhow",
  "ark-lib",
@@ -237,7 +237,7 @@ dependencies = [
 [[package]]
 name = "bark-common"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "anyhow",
  "serde",
@@ -247,7 +247,7 @@ dependencies = [
 [[package]]
 name = "bark-nwc"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "anyhow",
  "bark-bitcoin-ext",
@@ -268,7 +268,7 @@ dependencies = [
 [[package]]
 name = "bark-runtime"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "futures",
  "gloo-timers",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "bark-server-rpc"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "ark-lib",
  "bitcoin",
@@ -299,7 +299,7 @@ dependencies = [
 [[package]]
 name = "bark-wallet"
 version = "0.9.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "anyhow",
  "ark-lib",
@@ -470,7 +470,7 @@ checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
 [[package]]
 name = "bip321"
 version = "0.4.0"
-source = "git+https://gitlab.com/ark-bitcoin/bark?rev=bee6aeaeb303f6c3bc87f9ac1f005185238bbf11#bee6aeaeb303f6c3bc87f9ac1f005185238bbf11"
+source = "git+https://gitlab.com/hsjoberg/bark?rev=3682a3ff63b3bbfea29c7e2f2f57e097dc625103#3682a3ff63b3bbfea29c7e2f2f57e097dc625103"
 dependencies = [
  "bitcoin",
  "lightning",

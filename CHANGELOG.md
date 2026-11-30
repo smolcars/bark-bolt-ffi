@@ -6,6 +6,15 @@ Names use the Rust spelling: Swift lowercases the first letter
 SCREAMING_SNAKE enum constants (`BarkErrorCode.EXIT_NON_STANDARD_VTXO`) and
 class names for variants (`BroadcastOutcome.Uncertain`).
 
+## 0.12.1-alpha.1
+
+A pre-release for testing Noah's LNURL-pay payments over Ark. Bark moves to
+lib-0.9.0 plus bark !2907 (`3682a3ff`, from the `hsjoberg/bark` fork): an
+arkoor send's movement now lists the VTXOs it created for the recipient in
+`metadata.destination_vtxos`, which `Movement::metadata_json` carries. The API
+is unchanged and there is no wallet migration. Releases go back to
+`ark-bitcoin/bark` once the change lands there.
+
 ## 0.12.0
 
 Bark moves to lib-0.9.0 (`bee6aeae`). This release breaks the API: it follows
