@@ -94,8 +94,11 @@ bump the package version to `0.13.0` (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`
 - [x] Rust formatting, Clippy, unit tests (106 passed, including `DelegatedPending` and `Pending` `RoundState` conversions), Python/shell tooling checks, and `scripts/swift-artifact.py`.
 - [x] Generated Swift and Kotlin bindings with BoltFFI 0.31.1, `scripts/check-api.py` parity (170 exports, 71 records, 25 enums, 2 callbacks), local macOS `swift test` (11 passed, 7 live RegTest skipped), and `:sdk:jvm:compileTestKotlin`.
 - [x] Review: `review-loop` Round 1 with GPT-6.2 Sol (`reasoningEffort: high`) and Gemini 4 Neon (`thought_level: high`); approved `5e96f6d` and `17c4fb1` (`S-1` nit declined, `S-2` recorded here).
-- [ ] PR CI (Rust checks, Android build + live RegTest Rust/Kotlin suite, Apple build + Swift/iOS tests) and merge.
-- [ ] Post-merge main CI, release staging (`Package.swift`, `sdk/swift`, checksums), and `v0.13.0` publication.
+- [x] [PR #15](https://github.com/smolcars/bark-bolt-ffi/pull/15) CI ([run 47667905881](https://github.com/smolcars/bark-bolt-ffi/actions/runs/47667905881)) and main CI ([run 47671751233](https://github.com/smolcars/bark-bolt-ffi/actions/runs/47671751233), merge commit `e27d2e2e`) passed.
+- [x] Verify the Actions archive digests, stage `Package.swift`, `sdk/swift` and the install docs with the five-slice Apple build, and package the matching Android AAR, Linux JVM JAR and POMs with checksums and build provenance.
+- [ ] Tag and publish v0.13.0, verify public downloads, then run a clean SwiftPM consumer check.
+
+[Execution evidence](validation/round-state-input-vtxo-ids-2026-12-06.md).
 
 ### 34 — Bark 0.9.0 (v0.12.0, breaking)
 

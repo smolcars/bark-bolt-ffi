@@ -1639,17 +1639,23 @@ public struct RoundState: Hashable, Equatable, Sendable {
     /// Block height a delegated participation waits for, if it asked the
     /// server to schedule one. Only set while `state` is `DelegatedPending`.
     public var scheduledHeight: UInt32?
+    /// Input VTXO IDs participating in this round. Includes inputs of a
+    /// `DelegatedPending` (or `Pending`) participation whose VTXOs are still
+    /// `Spendable` and not yet locked.
+    public var inputVtxoIds: [String]
 
     public init(
         id: UInt32,
         ongoing: Bool,
         state: RoundFlowKind,
-        scheduledHeight: UInt32?
+        scheduledHeight: UInt32?,
+        inputVtxoIds: [String]
     ) {
         self.id = id
         self.ongoing = ongoing
         self.state = state
         self.scheduledHeight = scheduledHeight
+        self.inputVtxoIds = inputVtxoIds
     }
 
     @inlinable static func decode(from reader: inout WireReader) -> RoundState {
@@ -1657,7 +1663,8 @@ public struct RoundState: Hashable, Equatable, Sendable {
             id: reader.readU32(),
             ongoing: reader.readBool(),
             state: RoundFlowKind(rawValue: reader.readI32())!,
-            scheduledHeight: reader.readOptional { reader in reader.readU32() }
+            scheduledHeight: reader.readOptional { reader in reader.readU32() },
+            inputVtxoIds: reader.readArray { reader in reader.readString() }
         )
     }
 
@@ -1666,6 +1673,7 @@ public struct RoundState: Hashable, Equatable, Sendable {
         writer.writeBool(self.ongoing)
         writer.writeI32(self.state.rawValue)
         writer.writeOptional(self.scheduledHeight) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeArray(self.inputVtxoIds) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
     }
 }
 
