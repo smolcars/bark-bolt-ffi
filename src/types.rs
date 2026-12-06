@@ -1564,6 +1564,10 @@ pub struct RoundState {
     /// Block height a delegated participation waits for, if it asked the
     /// server to schedule one. Only set while `state` is `DelegatedPending`.
     pub scheduled_height: Option<u32>,
+    /// Input VTXO IDs participating in this round. Includes inputs of a
+    /// `DelegatedPending` (or `Pending`) participation whose VTXOs are still
+    /// `Spendable` and not yet locked.
+    pub input_vtxo_ids: Vec<String>,
 }
 
 impl From<StoredRoundState<Unlocked>> for RoundState {
@@ -1573,6 +1577,13 @@ impl From<StoredRoundState<Unlocked>> for RoundState {
             ongoing: rs.state().ongoing_participation(),
             state: rs.state().flow_kind().into(),
             scheduled_height: rs.state().scheduled_height().map(Into::into),
+            input_vtxo_ids: rs
+                .state()
+                .participation()
+                .inputs
+                .iter()
+                .map(|v| v.id().to_string())
+                .collect(),
         }
     }
 }
@@ -2431,6 +2442,113 @@ mod tests {
             );
             assert_eq!(RoundFlowKind::from(upstream), expected);
         }
+    }
+
+    #[test]
+    fn round_state_exposes_delegated_pending_input_vtxo_ids() {
+        use ark::board::BoardBuilder;
+        use ark::encode::ProtocolEncoding;
+        use bark::persist::models::{RoundStateId, SerdeRoundState, StoredRoundState};
+        use bitcoin::secp256k1::Keypair;
+        use std::str::FromStr;
+
+        let first_hex = include_str!("../tests/fixtures/board-vtxo.hex").trim();
+        let first = crate::core::wallet::parse_vtxo(first_hex).unwrap();
+
+        let user_key =
+            Keypair::from_str("5255d132d6ec7d4fc2a41c8f0018bb14343489ddd0344025cc60c7aa2b3fda6a")
+                .unwrap();
+        let server_key =
+            Keypair::from_str("1fb316e653eec61de11c6b794636d230379509389215df1ceb520b65313e5426")
+                .unwrap();
+        let amount = bitcoin::Amount::from_sat(50_000);
+        let fee = bitcoin::Amount::from_sat(330);
+        let expiry = bark_bitcoin_ext::BlockHeight::new(100_000);
+        let exit_delta = bark_bitcoin_ext::BlockDelta::new(12);
+        let utxo = bitcoin::OutPoint::new(txid(0x77), 1);
+        let builder = BoardBuilder::new(
+            user_key.public_key(),
+            expiry,
+            server_key.public_key(),
+            exit_delta,
+        )
+        .unwrap()
+        .set_funding_details(amount, fee, utxo)
+        .unwrap()
+        .generate_user_nonces();
+        let cosign = BoardBuilder::new_for_cosign(
+            user_key.public_key(),
+            expiry,
+            server_key.public_key(),
+            exit_delta,
+            amount,
+            fee,
+            utxo,
+            *builder.user_pub_nonce(),
+        )
+        .server_cosign(&server_key);
+        let second = builder.build_vtxo(&cosign, &user_key).unwrap();
+        let second_hex = hex::encode(second.serialize());
+        assert_ne!(first.id(), second.id());
+
+        let serde_state: SerdeRoundState<'_> = serde_json::from_value(serde_json::json!({
+            "done": false,
+            "participation": {
+                "inputs": [first_hex, second_hex],
+                "outputs": []
+            },
+            "movement_id": null,
+            "flow": {
+                "NonInteractivePending": {
+                    "unlock_hash": hex::encode([0xab; 32]),
+                    "scheduled_height": 123_456
+                }
+            },
+            "new_vtxos": [],
+            "sent_forfeit_sigs": false
+        }))
+        .unwrap();
+        let stored = StoredRoundState::new(RoundStateId(7), serde_state.into());
+        let converted = RoundState::from(stored);
+
+        assert_eq!(converted.id, 7);
+        assert!(!converted.ongoing);
+        assert_eq!(converted.state, RoundFlowKind::DelegatedPending);
+        assert_eq!(converted.scheduled_height, Some(123_456));
+        assert_eq!(
+            converted.input_vtxo_ids,
+            vec![first.id().to_string(), second.id().to_string()]
+        );
+        assert_eq!(
+            serde_json::to_value(&converted).unwrap()["input_vtxo_ids"],
+            serde_json::json!([first.id().to_string(), second.id().to_string()])
+        );
+    }
+
+    #[test]
+    fn round_state_maps_interactive_pending_and_empty_inputs() {
+        use bark::persist::models::{RoundStateId, SerdeRoundState, StoredRoundState};
+
+        let serde_state: SerdeRoundState<'_> = serde_json::from_value(serde_json::json!({
+            "done": false,
+            "participation": {
+                "inputs": [],
+                "outputs": []
+            },
+            "movement_id": null,
+            "flow": "InteractivePending",
+            "new_vtxos": [],
+            "sent_forfeit_sigs": false
+        }))
+        .unwrap();
+        let stored = StoredRoundState::new(RoundStateId(11), serde_state.into());
+        let converted = RoundState::from(stored);
+
+        assert_eq!(converted.id, 11);
+        assert!(converted.ongoing);
+        assert_eq!(converted.state, RoundFlowKind::Pending);
+        assert_eq!(converted.scheduled_height, None);
+        assert!(converted.input_vtxo_ids.is_empty());
     }
 
     #[test]

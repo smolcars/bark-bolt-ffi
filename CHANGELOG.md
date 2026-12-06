@@ -6,6 +6,15 @@ Names use the Rust spelling: Swift lowercases the first letter
 SCREAMING_SNAKE enum constants (`BarkErrorCode.EXIT_NON_STANDARD_VTXO`) and
 class names for variants (`BroadcastOutcome.Uncertain`).
 
+## 0.13.0
+
+Bark stays at lib-0.9.0 (`bee6aeae`). Databases stay compatible.
+
+- `RoundState` adds `input_vtxo_ids: Vec<String>` (`inputVtxoIds` in Swift and
+  Kotlin) with the participation's input VTXO IDs, including `DelegatedPending`
+  (and `Pending`) inputs that are still `Spendable` and not yet locked. This
+  changes the `RoundState` ABI and generated Swift/Kotlin initializers.
+
 ## 0.12.0
 
 Bark moves to lib-0.9.0 (`bee6aeae`). This release breaks the API: it follows

@@ -79,6 +79,24 @@ different claims. Record them separately; do not mark one from evidence of anoth
 
 ## Tasks
 
+### 35 — RoundState input VTXO IDs (v0.13.0)
+
+Plan: expose `input_vtxo_ids: Vec<String>` on `types::RoundState` in
+`src/types.rs`, populated in `From<StoredRoundState<Unlocked>>` from
+`rs.state().participation().inputs` so downstream wallets can identify VTXOs
+participating in every pending round—including `DelegatedPending` rounds whose
+inputs remain `Spendable` and are omitted from `pending_round_input_vtxos()`.
+Track all five `RoundState` fields in `docs/api-baseline.json` `field_contracts`,
+bump the package version to `0.13.0` (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`,
+`docs/migration.md`), and preserve upstream Bark wallet logic and committed
+`v0.12.0` `sdk/swift/` release files until post-merge release staging.
+
+- [x] Rust formatting, Clippy, unit tests (106 passed, including `DelegatedPending` and `Pending` `RoundState` conversions), Python/shell tooling checks, and `scripts/swift-artifact.py`.
+- [x] Generated Swift and Kotlin bindings with BoltFFI 0.31.1, `scripts/check-api.py` parity (170 exports, 71 records, 25 enums, 2 callbacks), local macOS `swift test` (11 passed, 7 live RegTest skipped), and `:sdk:jvm:compileTestKotlin`.
+- [x] Review: `review-loop` Round 1 with GPT-6.2 Sol (`reasoningEffort: high`) and Gemini 4 Neon (`thought_level: high`); approved `5e96f6d` and `17c4fb1` (`S-1` nit declined, `S-2` recorded here).
+- [ ] PR CI (Rust checks, Android build + live RegTest Rust/Kotlin suite, Apple build + Swift/iOS tests) and merge.
+- [ ] Post-merge main CI, release staging (`Package.swift`, `sdk/swift`, checksums), and `v0.13.0` publication.
+
 ### 34 — Bark 0.9.0 (v0.12.0, breaking)
 
 Plan: pin the four Bark crates to lib-0.9.0 (`bee6aeae`). Breaking SDK changes

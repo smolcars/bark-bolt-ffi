@@ -1917,6 +1917,13 @@
       "amount_sats",
       "code",
       "message"
+    ],
+    "RoundState": [
+      "id",
+      "ongoing",
+      "state",
+      "scheduled_height",
+      "input_vtxo_ids"
     ]
   }
 }
