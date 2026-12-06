@@ -96,7 +96,7 @@ bump the package version to `0.13.0` (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`
 - [x] Review: `review-loop` Round 1 with GPT-6.2 Sol (`reasoningEffort: high`) and Gemini 4 Neon (`thought_level: high`); approved `5e96f6d` and `17c4fb1` (`S-1` nit declined, `S-2` recorded here).
 - [x] [PR #15](https://github.com/smolcars/bark-bolt-ffi/pull/15) CI ([run 47667905881](https://github.com/smolcars/bark-bolt-ffi/actions/runs/47667905881)) and main CI ([run 47671751233](https://github.com/smolcars/bark-bolt-ffi/actions/runs/47671751233), merge commit `e27d2e2e`) passed.
 - [x] Verify the Actions archive digests, stage `Package.swift`, `sdk/swift` and the install docs with the five-slice Apple build, and package the matching Android AAR, Linux JVM JAR and POMs with checksums and build provenance.
-- [ ] Tag and publish v0.13.0, verify public downloads, then run a clean SwiftPM consumer check.
+- [x] Publish [v0.13.0](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.13.0) (tag commit `7d94a64`). Verified all nine public assets against `SHA256SUMS` without credentials and ran a clean SwiftPM consumer pinned to `exact: "0.13.0"`.
 
 [Execution evidence](validation/round-state-input-vtxo-ids-2026-12-06.md).
 

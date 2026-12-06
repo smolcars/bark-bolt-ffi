@@ -49,3 +49,15 @@ contains all three Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) with
 16 KiB (`0x4000`) ELF `PT_LOAD` alignment. Both POMs match `0.13.0` coordinates
 and the JVM JAR contains `linux-x86_64/libbark_bolt_ffi_jni.so` and
 `RoundState.getInputVtxoIds()`.
+
+## Published release
+
+[v0.13.0](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.13.0) tags
+`7d94a64501662f74140ddfc58621c38ef8127ccb`. All nine public assets were
+downloaded without credentials (`curl -fsSL`). `SHA256SUMS` matched the upload
+byte-for-byte and all eight listed files verified.
+
+A clean SwiftPM consumer pinned to `exact: "0.13.0"` resolved the release
+commit, downloaded `BarkBoltFFI.xcframework.zip`, verified its checksum, and
+built and ran against `BarkBoltFFI` (`generateMnemonic`, `validateMnemonic`,
+and `RoundState.inputVtxoIds`).
