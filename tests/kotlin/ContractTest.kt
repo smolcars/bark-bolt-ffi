@@ -11,6 +11,13 @@ class ContractTest {
         assertEquals(100000u, maxVtxoKeyGapLimit())
     }
 
+    @Test fun roundStateExposesInputVtxoIds() {
+        val round = RoundState(id = 7u, ongoing = false, state = RoundFlowKind.DELEGATED_PENDING, scheduledHeight = 123_456u, inputVtxoIds = listOf("vtxo-a", "vtxo-b"))
+        assertEquals(RoundFlowKind.DELEGATED_PENDING, round.state)
+        assertEquals(123_456u, round.scheduledHeight)
+        assertEquals(listOf("vtxo-a", "vtxo-b"), round.inputVtxoIds)
+    }
+
     @org.junit.Test(timeout = 15000) fun realWalletNotificationCancellationAndReopen() = runBlocking<Unit> {
         org.junit.Assume.assumeTrue(System.getenv("BARK_REGTEST") == "1")
         withTimeout(15000) {
@@ -242,11 +249,23 @@ class NoahP1ContractTest {
                         val received = recipient.history().flatMap { it.receivedOnAddresses }.filter { it.paymentMethod.value == receiveAddress }
                         assertEquals(10000uL,received.sumOf { it.amountSats })
                         assertTrue(received.all { it.paymentMethod.methodType.isNotEmpty() })
-                        val receivedId = recipient.spendableVtxos().first().id
+                        val receivedVtxo = recipient.spendableVtxos().first()
+                        val receivedId = receivedVtxo.id
                         assertEquals(ServerStatusAdoption.Spendable,recipient.trustAndAdoptServerVtxoStatus(receivedId))
                         recipient.lockVtxos(listOf(receivedId),null)
                         assertNull(recipient.trustAndAdoptServerVtxoStatus(receivedId))
                         recipient.unlockVtxos(listOf(receivedId),null)
+                        val scheduledHeight = receivedVtxo.expiryHeight - 10u
+                        val round = assertNotNull(recipient.refreshVtxosScheduled(listOf(receivedId),scheduledHeight))
+                        assertFalse(round.ongoing)
+                        assertEquals(RoundFlowKind.DELEGATED_PENDING,round.state)
+                        assertEquals(scheduledHeight,round.scheduledHeight)
+                        assertEquals(listOf(receivedId),round.inputVtxoIds)
+                        val pendingRounds = recipient.pendingRoundStates()
+                        assertEquals(listOf(round.id),pendingRounds.map { it.id })
+                        assertEquals(listOf(receivedId),pendingRounds.first().inputVtxoIds)
+                        assertEquals(VtxoState.Spendable,recipient.getVtxoById(receivedId).state)
+                        assertTrue(recipient.pendingRoundInputVtxos().isEmpty())
                         assertEquals(ServerStatusAdoption.Spent,wallet.trustAndAdoptServerVtxoStatus(board.vtxoIds.first()))
                         assertFailsWith<BarkError> { recipient.trustAndAdoptServerVtxoStatus(board.vtxoIds.first()) }
                         assertFailsWith<BarkError> { recipient.trustAndAdoptServerVtxoStatus("invalid") }

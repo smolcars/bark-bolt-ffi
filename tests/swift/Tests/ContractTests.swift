@@ -22,6 +22,13 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(maxVtxoKeyGapLimit(), 100000)
     }
 
+    func testRoundStateExposesInputVtxoIds() {
+        let round = RoundState(id: 7, ongoing: false, state: .delegatedPending, scheduledHeight: 123_456, inputVtxoIds: ["vtxo-a", "vtxo-b"])
+        XCTAssertEqual(round.state, .delegatedPending)
+        XCTAssertEqual(round.scheduledHeight, 123_456)
+        XCTAssertEqual(round.inputVtxoIds, ["vtxo-a", "vtxo-b"])
+    }
+
     func testCallbackFullRangeAndRelease() async throws {
         weak var released: Callbacks?
         do {
@@ -261,13 +268,28 @@ extension ContractTests {
             XCTAssertEqual(received.reduce(UInt64(0)) { $0 + $1.amountSats }, 10000)
             XCTAssertTrue(received.allSatisfy { !$0.paymentMethod.methodType.isEmpty })
             let receivedVtxos = try await recipient.spendableVtxos()
-            let receivedId = try XCTUnwrap(receivedVtxos.first).id
+            let receivedVtxo = try XCTUnwrap(receivedVtxos.first)
+            let receivedId = receivedVtxo.id
             let spendable = try await recipient.trustAndAdoptServerVtxoStatus(vtxoId: receivedId)
             XCTAssertEqual(spendable, .spendable)
             try await recipient.lockVtxos(vtxoIds: [receivedId], holder: nil)
             let locked = try await recipient.trustAndAdoptServerVtxoStatus(vtxoId: receivedId)
             XCTAssertNil(locked)
             try await recipient.unlockVtxos(vtxoIds: [receivedId], expectedHolder: nil)
+            let scheduledHeight = receivedVtxo.expiryHeight - 10
+            let scheduledRound = try await recipient.refreshVtxosScheduled(vtxoIds: [receivedId], scheduledHeight: scheduledHeight)
+            let round = try XCTUnwrap(scheduledRound)
+            XCTAssertFalse(round.ongoing)
+            XCTAssertEqual(round.state, .delegatedPending)
+            XCTAssertEqual(round.scheduledHeight, scheduledHeight)
+            XCTAssertEqual(round.inputVtxoIds, [receivedId])
+            let pendingRounds = try await recipient.pendingRoundStates()
+            XCTAssertEqual(pendingRounds.map(\.id), [round.id])
+            XCTAssertEqual(pendingRounds.first?.inputVtxoIds, [receivedId])
+            let refreshedVtxo = try await recipient.getVtxoById(vtxoId: receivedId)
+            XCTAssertEqual(refreshedVtxo.state, .spendable)
+            let lockedInputs = try await recipient.pendingRoundInputVtxos()
+            XCTAssertTrue(lockedInputs.isEmpty)
             let boardVtxo = try XCTUnwrap(board.vtxoIds.first)
             let spent = try await wallet.trustAndAdoptServerVtxoStatus(vtxoId: boardVtxo)
             XCTAssertEqual(spent, .spent)

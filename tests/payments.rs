@@ -2,7 +2,7 @@ use bark_bolt_ffi::wallet::WalletOpenArgs;
 use bark_bolt_ffi::{
     generate_mnemonic, BarkError, BarkErrorCode, Bip321UriOptions, Config, LightningSendOptions,
     LightningSendStatus, Network, OnchainWallet, PaymentMethodParsingError, PaymentResult,
-    ServerStatusAdoption, VtxoState, Wallet,
+    RoundFlowKind, ServerStatusAdoption, VtxoState, Wallet,
 };
 
 fn regtest(args: &[&str]) -> String {
@@ -484,5 +484,67 @@ fn live_trust_and_adopt_server_vtxo_status() {
         // Another wallet's VTXO and an invalid id are errors.
         assert!(adopt(&restored, &own).await.is_err());
         assert!(adopt(&restored, "not a vtxo").await.is_err());
+    });
+}
+
+#[test]
+fn live_delegated_refresh_round_state_exposes_input_vtxo_ids() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let mnemonic = generate_mnemonic().unwrap();
+        let datadir = directory.path().join("wallet");
+        let onchain = OnchainWallet::default(
+            Network::Regtest,
+            mnemonic.clone(),
+            config(),
+            datadir.to_str().unwrap().into(),
+        )
+        .await
+        .unwrap();
+        let wallet = Wallet::open_with_onchain(
+            Network::Regtest,
+            mnemonic,
+            config(),
+            args(&datadir),
+            &onchain,
+        )
+        .await
+        .unwrap();
+        regtest(&["send-to", &onchain.new_address().await.unwrap(), "0.01"]);
+        onchain.sync().await.unwrap();
+        wallet.board_amount(100_000).await.unwrap();
+        regtest(&["generate", "6"]);
+        wallet.sync().await.unwrap();
+
+        let [vtxo] = &wallet.spendable_vtxos().await.unwrap()[..] else {
+            panic!("expected one boarded VTXO");
+        };
+        let vtxo_id = vtxo.id.clone();
+        let scheduled_height = vtxo.expiry_height.saturating_sub(10);
+
+        let round = wallet
+            .refresh_vtxos_scheduled(vec![vtxo_id.clone()], scheduled_height)
+            .await
+            .unwrap()
+            .expect("scheduled delegated refresh should return a RoundState");
+        assert!(!round.ongoing);
+        assert_eq!(round.state, RoundFlowKind::DelegatedPending);
+        assert_eq!(round.scheduled_height, Some(scheduled_height));
+        assert_eq!(round.input_vtxo_ids, vec![vtxo_id.clone()]);
+
+        let pending = wallet.pending_round_states().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, round.id);
+        assert_eq!(pending[0].state, RoundFlowKind::DelegatedPending);
+        assert_eq!(pending[0].scheduled_height, Some(scheduled_height));
+        assert_eq!(pending[0].input_vtxo_ids, vec![vtxo_id.clone()]);
+
+        // In Bark 0.9.0, a DelegatedPending participation leaves its input
+        // VTXO Spendable (not locked), so pending_round_input_vtxos() omits it.
+        assert_eq!(state(&wallet, &vtxo_id).await, VtxoState::Spendable);
+        assert!(wallet.pending_round_input_vtxos().await.unwrap().is_empty());
     });
 }
