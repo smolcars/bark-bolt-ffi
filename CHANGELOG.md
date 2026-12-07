@@ -6,6 +6,16 @@ Names use the Rust spelling: Swift lowercases the first letter
 SCREAMING_SNAKE enum constants (`BarkErrorCode.EXIT_NON_STANDARD_VTXO`) and
 class names for variants (`BroadcastOutcome.Uncertain`).
 
+## 0.13.1-alpha.1
+
+A pre-release: 0.13.0 with bark !2907 again, which 0.12.1-alpha.1 had and
+0.13.0 dropped. Bark moves to lib-0.9.0 plus that change (`3682a3ff`, from the
+`hsjoberg/bark` fork): an arkoor send's movement lists the VTXOs it created for
+the recipient in `metadata.destination_vtxos`, which `Movement::metadata_json`
+carries. The API is unchanged and databases stay compatible. Bark merged !2907
+into master on 2026-12-01 with the same metadata; releases go back to
+`ark-bitcoin/bark` once a Bark release includes it.
+
 ## 0.13.0
 
 Bark stays at lib-0.9.0 (`bee6aeae`). Databases stay compatible.
