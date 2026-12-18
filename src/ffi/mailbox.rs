@@ -1,4 +1,4 @@
-//! Live Ark mailbox processing for wallets opened without Bark's daemon.
+//! Live Ark mailbox processing for wallets without automatic sync.
 //!
 //! Keeps a mailbox subscription open on the SDK runtime and, for each new
 //! message, runs Bark's `sync_mailbox`: the mailbox step of `sync()`, with the
@@ -36,9 +36,8 @@ struct Task {
 struct State {
     task: Option<Task>,
     refresh: Option<Task>,
-    /// Bark's daemon processes the mailbox itself; while it runs the processor
-    /// stays off so the wallet has one live consumer.
-    daemon: bool,
+    /// Only the automatic daemon owns the mailbox and refresh scheduler.
+    automatic_daemon: bool,
     #[cfg(test)]
     spawned: usize,
 }
@@ -55,17 +54,17 @@ pub(crate) struct MailboxProcessor {
 }
 
 impl MailboxProcessor {
-    pub(crate) fn new(daemon: bool) -> Self {
+    pub(crate) fn new(automatic_daemon: bool) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
-                daemon,
+                automatic_daemon,
                 ..State::default()
             })),
             closed: CancellationToken::new(),
         }
     }
 
-    /// Start the processor unless it already runs or the daemon does.
+    /// Start the processor unless it already runs or the automatic daemon does.
     pub(crate) async fn start(&self, core: &Arc<CoreWallet>) {
         let core = core.clone();
         self.start_with(move |shutdown| run(core, shutdown)).await
@@ -77,7 +76,7 @@ impl MailboxProcessor {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let mut state = self.state.lock().await;
-        if state.daemon {
+        if state.automatic_daemon {
             info!("[MAILBOX] Daemon already processes the mailbox; processor not started");
             return;
         }
@@ -107,7 +106,7 @@ impl MailboxProcessor {
         db_path: Arc<std::path::PathBuf>,
     ) -> Result<(), crate::BarkError> {
         let mut state = self.state.lock().await;
-        if state.daemon
+        if state.automatic_daemon
             || state
                 .refresh
                 .as_ref()
@@ -149,20 +148,20 @@ impl MailboxProcessor {
         Ok(report.as_ref().into())
     }
 
-    /// Stop the processor, then start Bark's daemon with `start_daemon`. The
-    /// processor stays off until the daemon is stopped.
+    /// A manual-sync daemon only runs the heartbeat. Explicitly started
+    /// workers continue to own the mailbox and refresh scheduler in that mode.
     pub(crate) async fn hand_to_daemon(
         &self,
+        automatic: bool,
         start_daemon: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let mut state = self.state.lock().await;
-        if state.task.is_some() {
-            info!("[MAILBOX] Stopping processor; the daemon takes over the mailbox");
+        if automatic {
+            stop_task(&mut state.task).await;
+            stop_task(&mut state.refresh).await;
         }
-        stop_task(&mut state.task).await;
-        stop_task(&mut state.refresh).await;
         start_daemon()?;
-        state.daemon = true;
+        state.automatic_daemon = automatic;
         Ok(())
     }
 
@@ -172,7 +171,7 @@ impl MailboxProcessor {
         let mut state = self.state.lock().await;
         let stopped = stop_daemon.await;
         // Bark drops its daemon handle even when waiting for it fails.
-        state.daemon = false;
+        state.automatic_daemon = false;
         stopped
     }
 
@@ -185,7 +184,7 @@ impl MailboxProcessor {
         let mut state = self.state.clone().lock_owned().await;
         TOKIO_RT.spawn(async move {
             stop_daemon.await;
-            state.daemon = false;
+            state.automatic_daemon = false;
         });
     }
 
@@ -354,7 +353,7 @@ mod tests {
             processor.start_with(lingering(ended.clone())).await;
             let daemon = Arc::new(AtomicBool::new(false));
             let (started, _) = tokio::join!(
-                processor.hand_to_daemon(|| {
+                processor.hand_to_daemon(true, || {
                     assert!(ended.load(SeqCst), "daemon started next to the processor");
                     daemon.store(true, SeqCst);
                     Ok(())
@@ -370,10 +369,10 @@ mod tests {
                 },
             );
             started.unwrap();
-            assert!(!processor.state.lock().await.daemon);
+            assert!(!processor.state.lock().await.automatic_daemon);
 
             // A daemon whose tasks take 300 ms to end after a non-waiting stop.
-            processor.hand_to_daemon(|| Ok(())).await.unwrap();
+            processor.hand_to_daemon(true, || Ok(())).await.unwrap();
             daemon.store(true, SeqCst);
             let flag = daemon.clone();
             processor

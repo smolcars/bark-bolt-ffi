@@ -628,8 +628,10 @@ impl Wallet {
         .await
     }
 
-    /// Claim a complete package for the agreed amount. Bark may persist the
-    /// claim before returning an error. Check pending claims and sync to resume.
+    /// The agreed amount checks the input package. Bark can skip already
+    /// refunded outputs. Check the returned amounts before crediting full payment.
+    /// Bark may persist the claim before returning an error. Check pending
+    /// claims and sync to resume.
     /// Returned VTXOs describe the outputs without their local wallet state.
     pub async fn claim_htlc(
         &self,
@@ -1005,7 +1007,7 @@ impl Wallet {
     }
 
     /// Start Bark's standalone scheduler and tip watcher. Idempotent while
-    /// running. The full daemon takes over this work when started.
+    /// running. Only an automatic-sync daemon takes over scheduling.
     pub async fn run_refresh_manager(&self) -> Result<(), BarkError> {
         let background = self.mailbox.clone();
         let db_path = self.db_path.clone();
@@ -1201,7 +1203,7 @@ impl Wallet {
         Ok(handoff.board.take().expect("prepared board handoff"))
     }
 
-    /// Commit to Bark and explicitly broadcast the exact reviewed transaction.
+    /// Commit to Bark and publish the reviewed transaction if still missing and safe.
     pub async fn submit_prepared_board(&self, id: String) -> Result<types::BoardResult, BarkError> {
         self.run(|core| async move { core.submit_prepared_board(id).await })
             .await
@@ -1782,14 +1784,14 @@ impl Wallet {
     /// Start the background daemon. The onchain wallet used by the daemon is
     /// the one supplied to `open_with_onchain` (`openWithOnchain` in Swift/Kotlin).
     ///
-    /// The daemon processes the server mailbox itself, so this stops a running
-    /// mailbox processor first.
+    /// Automatic sync takes over the mailbox and refresh scheduler. Manual
+    /// sync leaves both standalone workers under caller control.
     pub async fn run_daemon(&self) -> Result<(), BarkError> {
         let inner = self.core.inner().clone();
         let mailbox = self.mailbox.clone();
         run_async(async move {
             mailbox
-                .hand_to_daemon(|| inner.start_daemon())
+                .hand_to_daemon(!inner.config().daemon.manual_sync, || inner.start_daemon())
                 .await
                 .map_err(BarkError::from)
         })
@@ -1814,9 +1816,8 @@ impl Wallet {
         .await
     }
 
-    /// Stop the background daemon and wait until its tasks have finished, so
-    /// nothing runs in the background afterwards (e.g. before deleting the
-    /// wallet's datadir). No-op when no daemon is running.
+    /// Wait for the background daemon's tasks to finish. Stop any standalone
+    /// workers separately before deleting the wallet's datadir.
     pub async fn stop_daemon_wait(&self) -> Result<(), BarkError> {
         let mailbox = self.mailbox.clone();
         self.run(|core| async move { mailbox.stop_daemon(core.stop_daemon_wait()).await })
@@ -1828,7 +1829,7 @@ impl Wallet {
     // ------------------------------------------------------------------------
 
     /// Process the Ark server mailbox as messages arrive, for a wallet opened
-    /// with `run_daemon: false`.
+    /// with `run_daemon: false` or manual sync.
     ///
     /// Incoming arkoor payments are added to the wallet, and their receive
     /// movement reaches `notifications()`, without waiting for `sync()`. For
@@ -1841,7 +1842,7 @@ impl Wallet {
     ///
     /// Safe to run next to `sync()`, maintenance and payment calls. Calling it
     /// again while it runs does nothing, and so does calling it while Bark's
-    /// daemon runs, because the daemon already processes the mailbox. Keep
+    /// automatic daemon already processes the mailbox. Keep
     /// calling `sync()` for everything else it does.
     pub async fn start_mailbox_processor(&self) -> Result<(), BarkError> {
         let mailbox = self.mailbox.clone();
@@ -1884,7 +1885,6 @@ impl Wallet {
         run_async(async move {
             let mut args = args;
             args.datadir = crate::ffi::db::resolve_datadir(args.datadir)?;
-            let daemon = args.run_daemon;
             let path = crate::ffi::db::sqlite_path(&args.datadir);
             if !args.create_if_not_exists {
                 crate::ffi::db::validate_existing_wallet(
@@ -1911,10 +1911,11 @@ impl Wallet {
                 },
             )
             .await?;
+            let automatic = args.run_daemon && !core.inner().config().daemon.manual_sync;
             Ok(Self {
                 core: Arc::new(core),
                 db_path,
-                mailbox: Arc::new(MailboxProcessor::new(daemon)),
+                mailbox: Arc::new(MailboxProcessor::new(automatic)),
             })
         })
         .await

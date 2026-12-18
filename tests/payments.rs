@@ -165,6 +165,12 @@ fn live_payment_requests_lightning_options_and_movement_ids() {
         assert!(uri.onchain_address.is_none());
         let invoice = uri.invoice.unwrap();
         assert_eq!(invoice.amount_sats, 3_000);
+        let details = bark_bolt_ffi::decode_bolt11_invoice(format!(" {}\n", invoice.invoice)).unwrap();
+        assert_eq!(details.payment_hash, invoice.payment_hash);
+        assert_eq!(details.amount_msat, Some(3_000_000));
+        assert_eq!(details.amount_sats, Some(invoice.amount_sats));
+        assert_eq!(details.expires_at, invoice.expires_at as u64);
+        assert_eq!(details.payee_pubkey.len(), 66);
         recipient
             .lightning_receive_state(invoice.payment_hash.clone())
             .await
@@ -900,5 +906,55 @@ fn live_standalone_refresh_manager_and_round_handoff() {
         })
         .await
         .expect("a stopped observer must not retain the wallet");
+    });
+}
+
+#[test]
+fn live_manual_sync_daemon_allows_standalone_refresh_in_either_order() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        for daemon_first in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut settings = config();
+            settings.daemon_manual_sync = Some(true);
+            settings.daemon_sync_interval_secs = Some(1);
+            let mut open = args(directory.path());
+            open.run_daemon = daemon_first;
+            let wallet = Wallet::open(
+                Network::Regtest,
+                generate_mnemonic().unwrap(),
+                settings,
+                open,
+            )
+            .await
+            .unwrap();
+            let tip = wallet.tip_height().await.unwrap();
+            let observer = wallet.refresh_manager();
+            let wait = Duration::from_secs(15);
+            wallet.run_refresh_manager().await.unwrap();
+            timeout(wait, observer.next_report())
+                .await
+                .expect("initial refresh")
+                .unwrap()
+                .unwrap();
+            assert!(!wallet.refresh_flush_due(tip));
+            if !daemon_first {
+                wallet.run_daemon().await.unwrap();
+            }
+            regtest(&["generate", "1"]);
+            timeout(wait, observer.next_report())
+                .await
+                .expect("refresh after mining")
+                .unwrap()
+                .unwrap();
+            assert!(!wallet.refresh_flush_due(tip + 1));
+            wallet.shutdown_refresh_manager().await.unwrap();
+            wallet.stop_daemon_wait().await.unwrap();
+        }
     });
 }

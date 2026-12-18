@@ -172,15 +172,49 @@ different claims. Record them separately; do not mark one from evidence of anoth
   CLN startup on PostgreSQL's TCP listener in the Compose fixture. Confirm
   on a fresh isolated stack. Use separate application IDs for device checks.
 
+**Review follow-up plan**
+
+- Keep the absolute funding expiry in `src/core/prepared_board.rs` across
+  cosign. Before publishing missing funding check the current tip plus
+  Bark's exit margin. Keep unaccepted transactions out of the BDK graph so
+  sync cannot broadcast them later. Preserve published-board cache repair
+  and single-use sessions. Test a real mempool rejection, retry at the
+  inclusive deadline, sync and safe disposal in `tests/prepared_board.rs`.
+  A retry before expiry via Bark sync must still record the matching signed
+  transaction despite its own reservation. Share the durable BDK write in
+  `src/core/prepared_onchain.rs` and verify it releases only its own locks.
+- In `src/ffi/{mailbox,wallet}.rs` let explicit refresh scheduling run with
+  the manual-sync daemon. Keep automatic daemon handoff exclusive. Exercise
+  both manual start orders and a new block in `tests/payments.rs`.
+- In `src/core/onchain.rs` fetch backend estimates into Bark's independent
+  cache when reading fees or draining without an override. Preserve explicit
+  rates and fallback behavior. Check successful estimates with the Esplora
+  fixture and fallback with Bitcoin Core. Clarify the HTLC settlement amount
+  and funding retry behavior in `docs/migration.md` and wallet docs. Rebuild
+  the bindings and rerun affected suites before the next review.
+- Cross-check the free functions and callbacks in Bark's imported FFI.
+  In `src/{functions,types/payments}.rs` add wallet-free BOLT11 decoding
+  with the same `lightning-invoice` version already in the lockfile.
+  Preserve millisatoshis, round up to sats and distinguish direct and hashed
+  descriptions. Decoding does not check wallet network or current time.
+  In `src/{core/mod,functions,ffi/custom_onchain_wallet}.rs`, require a final
+  script or witness for each PSBT input at extraction and after signing.
+  Keep transaction identity checks. Exercise partial and finalized inputs,
+  live invoices and host calls in Rust, Swift and Kotlin. Update Cargo,
+  API parity, the guide and release notes before rebuilding.
+
 **Implementation and local results**
 
 The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
 lists the breaking calls, new APIs, refresh defaults and safe board workflow.
 The [validation record](validation/bark-093-2026-12-18.md) includes commands,
-transaction IDs and remaining limits. All 128 Rust tests with RegTest enabled,
-19 Swift contracts and 18 JVM contracts passed. Both arm64 example apps built.
-All 18 tests also passed with the packaged JAR. The upgrade retained the
+transaction IDs and remaining limits. All 134 Rust tests with RegTest enabled,
+20 Swift contracts and 19 JVM contracts passed. Both arm64 example apps built.
+All 19 tests also passed with the packaged JAR. The upgrade retained the
 fingerprint, transaction ID, single movement and 99,670 spendable sats.
+Review follow-up verified the inclusive funding deadline, successful
+recovery before expiry, refresh in both manual daemon start orders, fee
+selection, offline invoice decoding and unfinished PSBT rejection.
 The Android example connected and synced. The iOS example launched, but
 the simulator rejected touch input. Hosted CI, optimized release builds and
 publication are separate checks.

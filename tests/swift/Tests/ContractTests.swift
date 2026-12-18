@@ -212,6 +212,15 @@ private func regtestCommand(_ arguments: String...) throws -> String {
 }
 
 extension ContractTests {
+    func testRejectsUnfinishedPsbtAndMalformedInvoice() throws {
+        let psbt = try String(contentsOf: fixtures.appendingPathComponent("unfinished.psbt.base64"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertThrowsError(try extractTxFromPsbt(psbtBase64: psbt)) { error in
+            XCTAssertTrue((error as? BarkError)?.message.contains("input 0") == true)
+        }
+        XCTAssertThrowsError(try decodeBolt11Invoice(invoice: "invalid"))
+    }
+
     func testPureVtxoDecode() throws {
         let hex = try String(contentsOf: fixtures.appendingPathComponent("board-vtxo.hex"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let vtxo = try decodeVtxo(hexOrBase64: hex)
@@ -342,6 +351,13 @@ extension ContractTests {
         XCTAssertThrowsError(try wallet.mailboxAuthorizationAt(authorizationExpiry: Int64.max))
         let invoice = try await wallet.bolt11Invoice(amountSats: 2000, description: "Noah parity", expirySecs: 900)
         XCTAssertEqual(Double(invoice.expiresAt), Date().timeIntervalSince1970 + 900, accuracy: 10)
+        let decoded = try decodeBolt11Invoice(invoice: invoice.invoice)
+        XCTAssertEqual(decoded.paymentHash, invoice.paymentHash)
+        XCTAssertEqual(decoded.amountMsat, 2_000_000)
+        XCTAssertEqual(decoded.amountSats, invoice.amountSats)
+        XCTAssertEqual(decoded.expiresAt - decoded.createdAt, 900)
+        XCTAssertEqual(decoded.description, "Noah parity")
+        XCTAssertNil(decoded.descriptionHash)
         let pending = try await wallet.lightningReceiveState(paymentHash: invoice.paymentHash)
         XCTAssertEqual(pending.invoice, invoice.invoice)
         XCTAssertEqual(pending.amountSats, 2000)

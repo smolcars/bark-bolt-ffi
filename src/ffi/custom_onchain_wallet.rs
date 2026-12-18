@@ -143,6 +143,7 @@ fn validate_signed_psbt(original: &Psbt, signed_base64: &str) -> anyhow::Result<
     if signed.unsigned_tx != original.unsigned_tx {
         bail!("PSBT signer returned a different transaction than it was given");
     }
+    crate::core::ensure_psbt_finalized(&signed)?;
     Ok(signed)
 }
 
@@ -459,6 +460,30 @@ mod tests {
         let two = tx_paying(&[(spk(1), 1000), (spk(1), 1000)]);
         check_pays(&two, &required).unwrap();
     }
+    #[test]
+    fn signing_and_extraction_require_every_input_to_be_finalized() {
+        let mut tx = tx_paying(&[(spk(1), 1_900)]);
+        tx.input = vec![bitcoin::TxIn::default(); 2];
+        tx.input[1].previous_output.vout = 1;
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        for input in &mut psbt.inputs {
+            input.witness_utxo = Some(TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: spk(2),
+            });
+        }
+        psbt.inputs[0].final_script_witness = Some(bitcoin::Witness::from_slice(&[[1u8; 64]]));
+        assert!(crate::extract_tx_from_psbt(psbt.to_string())
+            .unwrap_err()
+            .message
+            .contains("input 1"));
+        assert!(validate_signed_psbt(&psbt, &psbt.to_string()).is_err());
+        let mut signed = psbt.clone();
+        signed.inputs[1].final_script_sig = Some(spk(3));
+        validate_signed_psbt(&psbt, &signed.to_string()).unwrap();
+        crate::extract_tx_from_psbt(signed.to_string()).unwrap();
+    }
+
     #[test]
     fn signing_preserves_the_requested_transaction() {
         let original = Psbt::from_unsigned_tx(tx_paying(&[(spk(1), 1000)])).unwrap();

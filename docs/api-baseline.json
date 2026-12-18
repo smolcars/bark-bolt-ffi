@@ -1663,6 +1663,14 @@
       "signature": "pub fn payment_hash_for_preimage(preimage: String) -> Result<String, BarkError>",
       "source": "src/functions.rs",
       "line": 111
+    },
+    {
+      "owner": null,
+      "name": "decode_bolt11_invoice",
+      "async": false,
+      "signature": "pub fn decode_bolt11_invoice(invoice: String) -> Result<crate::Bolt11InvoiceDetails, BarkError>",
+      "source": "src/functions.rs",
+      "line": 41
     }
   ],
   "records": [
@@ -1993,6 +2001,10 @@
     {
       "name": "RefreshReport",
       "source": "src/types/refresh.rs"
+    },
+    {
+      "name": "Bolt11InvoiceDetails",
+      "source": "src/types/payments.rs"
     }
   ],
   "enums": [
@@ -2435,6 +2447,16 @@
       "cleanup_failed",
       "rounds_disabled",
       "pass_limit_reached"
+    ],
+    "Bolt11InvoiceDetails": [
+      "payment_hash",
+      "amount_msat",
+      "amount_sats",
+      "description",
+      "description_hash",
+      "payee_pubkey",
+      "created_at",
+      "expires_at"
     ]
   }
 }

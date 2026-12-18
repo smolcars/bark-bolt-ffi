@@ -208,6 +208,13 @@ private fun regtestCommand(vararg args: String): String {
 }
 
 class NoahP1ContractTest {
+    @Test fun rejectsUnfinishedPsbtAndMalformedInvoice() {
+        val psbt = java.io.File(fixtureDirectory, "unfinished.psbt.base64").readText().trim()
+        val error = assertFailsWith<BarkError> { extractTxFromPsbt(psbt) }
+        assertTrue(error.message.orEmpty().contains("input 0"))
+        assertFailsWith<BarkError> { decodeBolt11Invoice("invalid") }
+    }
+
     @Test fun pureVtxoDecoding() {
         val hex = java.io.File(fixtureDirectory,"board-vtxo.hex").readText().trim()
         val vtxo = decodeVtxo(hex)
@@ -307,6 +314,13 @@ class NoahP1ContractTest {
                     assertFailsWith<BarkError> { wallet.mailboxAuthorizationAt(Long.MAX_VALUE) }
                     val receive = wallet.bolt11Invoice(2000uL,"Noah parity",expirySecs=900u)
                     assertTrue(receive.expiresAt - System.currentTimeMillis()/1000 in 890L..910L)
+                    val decoded = decodeBolt11Invoice(receive.invoice)
+                    assertEquals(receive.paymentHash, decoded.paymentHash)
+                    assertEquals(2_000_000uL, decoded.amountMsat)
+                    assertEquals(receive.amountSats, decoded.amountSats)
+                    assertEquals(900uL, decoded.expiresAt - decoded.createdAt)
+                    assertEquals("Noah parity", decoded.description)
+                    assertNull(decoded.descriptionHash)
                     val pending = wallet.lightningReceiveState(receive.paymentHash)
                     assertEquals(receive.invoice,pending.invoice)
                     assertEquals(2000uL,pending.amountSats)

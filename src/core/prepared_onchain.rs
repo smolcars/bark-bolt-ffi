@@ -236,6 +236,24 @@ impl WalletState {
         Ok(draft)
     }
 
+    /// Both Bark's board action and explicit submit can observe publication.
+    /// Release the reservation once, only after the funding graph is durable.
+    pub(super) async fn record_board_funding(
+        &mut self,
+        id: &str,
+        transaction: &Transaction,
+    ) -> anyhow::Result<()> {
+        if !self.prepared[id].recorded {
+            self.record_prepared(transaction).await?;
+            self.prepared
+                .get_mut(id)
+                .expect("wallet write lock held")
+                .recorded = true;
+            self.release_inputs(transaction);
+        }
+        Ok(())
+    }
+
     /// Commit before changing the live graph, so a failed write cannot later auto-broadcast.
     pub async fn record_prepared(&mut self, transaction: &Transaction) -> anyhow::Result<()> {
         let mut draft = self.draft_wallet()?;
@@ -411,6 +429,14 @@ impl OnchainWalletTrait for WalletState {
         self.wallet.is_mine(script).await
     }
     async fn register_tx(&mut self, transaction: &Transaction) -> anyhow::Result<()> {
+        // A resumed board can publish while our transient reservation still
+        // exists. Only its exact signed funding transaction owns those locks.
+        if let Some(id) = self.prepared.iter().find_map(|(id, entry)| {
+            (entry.board.is_some() && !entry.recorded && entry.transaction == *transaction)
+                .then(|| id.clone())
+        }) {
+            return self.record_board_funding(&id, transaction).await;
+        }
         self.check_inputs(transaction)?;
         self.wallet.register_tx(transaction).await
     }

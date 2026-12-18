@@ -4,6 +4,46 @@ use bark::actions::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Signed BOLT11 fields. Amountless invoices leave both amounts absent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[boltffi::data]
+pub struct Bolt11InvoiceDetails {
+    pub payment_hash: String,
+    pub amount_msat: Option<u64>,
+    /// The millisatoshi amount rounded up to whole sats.
+    pub amount_sats: Option<u64>,
+    pub description: Option<String>,
+    pub description_hash: Option<String>,
+    pub payee_pubkey: String,
+    /// Unix seconds.
+    pub created_at: u64,
+    /// Absolute Unix seconds.
+    pub expires_at: u64,
+}
+
+impl From<&ark::lightning::Bolt11Invoice> for Bolt11InvoiceDetails {
+    fn from(invoice: &ark::lightning::Bolt11Invoice) -> Self {
+        use lightning_invoice::Bolt11InvoiceDescriptionRef;
+
+        let (description, description_hash) = match invoice.description() {
+            Bolt11InvoiceDescriptionRef::Direct(text) => (Some(text.to_string()), None),
+            Bolt11InvoiceDescriptionRef::Hash(hash) => (None, Some(hash.0.to_string())),
+        };
+        let amount_msat = invoice.amount_milli_satoshis();
+        let created_at = invoice.duration_since_epoch().as_secs();
+        Self {
+            payment_hash: invoice.payment_hash().to_string(),
+            amount_msat,
+            amount_sats: amount_msat.map(|msat| msat.div_ceil(1_000)),
+            description,
+            description_hash,
+            payee_pubkey: invoice.get_payee_pub_key().to_string(),
+            created_at,
+            expires_at: created_at.saturating_add(invoice.expiry_time().as_secs()),
+        }
+    }
+}
+
 /// Two-user HTLC policy. The contract expiry is distinct from the VTXO expiry.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[boltffi::data]

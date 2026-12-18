@@ -9,6 +9,18 @@ use anyhow::Context;
 
 use crate::error::BarkError;
 
+/// Bitcoin's extractor fills in empty scripts for unfinished inputs.
+/// Check finalization separately, as Bark does at the FFI boundary.
+pub(crate) fn ensure_psbt_finalized(psbt: &bitcoin::Psbt) -> anyhow::Result<()> {
+    for (index, input) in psbt.inputs.iter().enumerate() {
+        anyhow::ensure!(
+            input.final_script_sig.is_some() || input.final_script_witness.is_some(),
+            "PSBT is not finalized: input {index} has no final scriptSig or witness"
+        );
+    }
+    Ok(())
+}
+
 /// Parse a Bitcoin address and require it to belong to `network`.
 ///
 /// `assume_checked` would discard the network, and `script_pubkey` derives

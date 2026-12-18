@@ -216,6 +216,7 @@ dependencies = [
  "futures-util",
  "hex",
  "jiff",
+ "lightning-invoice",
  "log",
  "once_cell",
  "rusqlite",

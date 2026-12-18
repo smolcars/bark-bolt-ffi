@@ -33,6 +33,16 @@ pending board carried across the upgrade and a self-signed refresh.
 | Reading a VTXO | `userPubkey` can be absent. Use `htlcPolicy` for a two-user contract. Use `hasScriptArkoorGenesis` on a full encoded VTXO to check its ancestry. |
 | Creating Lightning invoices | Read `expiresAt` as absolute Unix seconds. `bolt11Invoice` and `bolt11InvoiceForAddress` take an optional final `expirySecs` duration. |
 
+Use `decodeBolt11Invoice` to inspect an invoice without a wallet. It returns
+the payment hash, optional millisatoshis and rounded-up sats, description
+or description hash, payee public key, and creation and expiry times in
+Unix seconds. Check expiry before paying. Use the paying wallet's
+`parsePaymentRequest` for network validation.
+
+`extractTxFromPsbt` and custom wallet signing callbacks now require a final
+scriptSig or witness on every input. Finish signing before extracting a
+transaction. This check alone cannot verify signatures.
+
 ### Wallet inspection and recovery
 
 Pass a filesystem path or a local `file:` URL to both wallet constructors.
@@ -66,7 +76,9 @@ can expose another payment. See [Bark's recovery notes](https://gitlab.com/ark-b
    key, hash and contract expiry. Check there is enough time to claim. The
    VTXO's own expiry is different. Call `claimHtlc` once with the full list,
    preimage and independently agreed `expectedAmountSats`. The SDK rejects
-   duplicates and wrong totals before Bark handles the claim.
+   duplicates and wrong totals before Bark handles the claim. Bark can
+   skip outputs that were already refunded and claim the rest. Sum
+   `amountSats` on the returned VTXOs before crediting the full payment.
 4. Both wallets continue syncing. A failed call may already have stored an
    action. Check `pendingHtlcSends()`, `pendingHtlcReceives()` and
    `htlcVtxos()` before retrying. Use `vtxoEncoded` on the stored contract
@@ -116,8 +128,10 @@ cancel a pending delegated participation.
   `joinNextRoundRefresh` registers without waiting. Use the daemon or
   `progressPendingRounds` to advance it. `requestDelegatedRefresh` returns
   every covering round, with an optional height for future scheduling.
-- With the daemon off, call `runRefreshManager()` for automatic scheduling.
-  Starting the daemon hands over this work. `shutdownRefreshManager()`
+- Call `runRefreshManager()` for automatic scheduling when the daemon is
+  off or `daemonManualSync` is true. The manual-sync daemon runs a heartbeat
+  and leaves standalone workers running. The automatic daemon takes over
+  both scheduling and mailbox processing. `shutdownRefreshManager()`
   drains the standalone worker and publishes a final report. It leaves the
   daemon alone. For manual control use `flushRefreshSchedule()` or
   `flushRefreshScheduleIfDue()`. The latter returns nil/null if already current.
@@ -417,8 +431,11 @@ Noah P1 API changes:
   `updateHistoryMetadata(movementId, patchJson)` accepts a JSON object up to
   16KiB in UTF-8 and delegates merging to Bark.
 - `OnchainWallet.isMine(address)` checks ownership. `drain(address, feeRateSatPerVb?)`
-  uses BDK's actual drain and returns its txid; omit the sat/vB rate for the
-  chain's regular rate. Drain validates the configured address network;
+  drains through BDK and returns the txid. Omit the sat/vB rate to use
+  the regular estimate. Both this path and `feeRates()` fetch fresh estimates
+  when the cache expires. If the backend has no estimate, they use
+  `fallbackFeeRate` or Bark's network default. Drain validates the
+  configured address network.
   `isMine` accepts any valid address network and queries its script, as in Nitro. Custom
   callback backends support ownership via scriptPubkey but have no configured
   network and do not implement `drain`.
@@ -512,15 +529,20 @@ at submission. The optional resulting VTXO IDs are therefore returned at submiss
 
 `submitPreparedBoard(id)` validates inputs/board parameters and submits the exact
 PSBT through Bark's normal cosigning and durable board action. Its `BoardResult`
-contains the txid, VTXO IDs, and an explicit exact-byte broadcast attempt's
-`accepted` / `failed(reason)` / `notAttempted(reason)` outcome. Bark can also try
-broadcasting during acceptance; `failed` describes the explicit final attempt,
-and is never proof the transaction was not received. Pending boards may be retried
-by sync. `notAttempted` means board setup failed before Bark's initial broadcast.
-Retrying a submitted process-local ID does not create another board/movement.
-If the funding-cache write fails after Bark acceptance, `failed` explicitly says
-so, and its inputs stay locked. Retry submission to record those same bytes
-before discarding; discard returns `persistence` until that succeeds.
+contains the txid, VTXO IDs and a broadcast outcome. `accepted` means
+the funding transaction was already visible or the backend accepted it.
+`failed(reason)` reports a rejected broadcast or a funding cache write
+failure. Check the transaction status before acting on either failure.
+`notAttempted(reason)` means setup failed before Bark's initial broadcast.
+For `uncertain(reason)`, sync and inspect pending boards and history.
+
+Retrying a submitted ID never creates a second movement. Sync or retry
+the same ID to record the published funding and release its locks. Until
+then, discard reports `persistence`. Once the tip plus `vtxoExitMargin`
+reaches expiry, a retry rejects missing funding with `preparedBoardChanged`.
+Sync to let Bark finish the failed board and discard the expired ID.
+Already published funding can still be recorded after the deadline.
+
 BDK `boardPsbt` submissions that overlap a pending board are also refused with
 `preparedInputsUnavailable`. Resume accepted boards with sync (or retry their
 prepared ID while it is alive); discard cannot replace a durable board. The

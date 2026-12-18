@@ -35,6 +35,15 @@ pub fn validate_ark_address(address: String) -> Result<bool, BarkError> {
     }
 }
 
+/// Inspect a signed BOLT11 invoice offline. Check the expiry and use the
+/// paying wallet's parse_payment_request to validate the network.
+#[boltffi::export]
+pub fn decode_bolt11_invoice(invoice: String) -> Result<crate::Bolt11InvoiceDetails, BarkError> {
+    let invoice: ark::lightning::Bolt11Invoice =
+        invoice.trim().parse().context("invalid BOLT11 invoice")?;
+    Ok((&invoice).into())
+}
+
 /// Extract a signed transaction from a PSBT
 ///
 /// Takes a base64-encoded PSBT and extracts the final signed transaction.
@@ -55,6 +64,7 @@ pub fn extract_tx_from_psbt(psbt_base64: String) -> Result<String, BarkError> {
 
     let psbt = Psbt::from_str(&psbt_base64).context("invalid PSBT")?;
 
+    crate::core::ensure_psbt_finalized(&psbt)?;
     let tx = psbt.extract_tx().context("Failed to extract transaction")?;
 
     Ok(serialize_hex(&tx))

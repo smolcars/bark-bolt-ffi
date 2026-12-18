@@ -29,7 +29,12 @@ server compatibility before boarding. See the
   exit filtering, explicit board expiries and read-only wallet inspection.
   Local file URLs are accepted for wallet directories.
 - Expose Lightning invoice expiry, custom expiry on both invoice helpers,
-  `lightning_send_movement_id`, server limits and a terms link.
+  `lightning_send_movement_id`, offline BOLT11 decoding, server limits and a
+  terms link.
+- PSBT extraction and custom wallet signing reject unfinished inputs.
+  Prepared boards only publish missing funding before the exit margin.
+  Onchain fee reads and drains without a fee override refresh backend
+  estimates when Bark's cache expires.
 - RegTest runs watchmand alongside captaind. Explicit chain checks, boarding
   and exit sync fetch fresh state across rapid block changes.
 
