@@ -35,6 +35,7 @@ struct Task {
 #[derive(Default)]
 struct State {
     task: Option<Task>,
+    refresh: Option<Task>,
     /// Bark's daemon processes the mailbox itself; while it runs the processor
     /// stays off so the wallet has one live consumer.
     daemon: bool,
@@ -95,7 +96,57 @@ impl MailboxProcessor {
     /// Stop the processor and wait until its task has ended. No-op when the
     /// processor is not running.
     pub(crate) async fn stop(&self) {
-        stop_task(&mut *self.state.lock().await).await;
+        stop_task(&mut self.state.lock().await.task).await;
+    }
+
+    /// Use the same lifecycle lock for both optional workers so the daemon
+    /// never races a standalone task for ownership of the chain watcher.
+    pub(crate) async fn start_refresh(
+        &self,
+        core: Arc<CoreWallet>,
+        db_path: Arc<std::path::PathBuf>,
+    ) -> Result<(), crate::BarkError> {
+        let mut state = self.state.lock().await;
+        if state.daemon
+            || state
+                .refresh
+                .as_ref()
+                .is_some_and(|task| !task.handle.is_finished())
+        {
+            return Ok(());
+        }
+        let interval = Duration::from_secs(core.inner().config().daemon.sync_interval_secs);
+        if interval.is_zero() || Instant::now().checked_add(interval).is_none() {
+            return Err("invalid refresh poll interval".into());
+        }
+        let watcher = core.inner().chain().tip_watcher(interval).await?;
+        let shutdown = self.closed.child_token();
+        let cancel = shutdown.clone();
+        let handle = TOKIO_RT.spawn(async move {
+            let _db_path = db_path;
+            let drive = core.inner().run_refresh_manager(watcher.subscribe());
+            tokio::pin!(drive);
+            tokio::select! {
+                _ = &mut drive => (),
+                _ = cancel.cancelled() => {
+                    // Let an in-flight flush finish before releasing the wallet.
+                    watcher.stop();
+                    drive.await;
+                }
+            }
+        });
+        state.refresh = Some(Task { shutdown, handle });
+        Ok(())
+    }
+
+    pub(crate) async fn shutdown_refresh(
+        &self,
+        core: &CoreWallet,
+    ) -> Result<crate::RefreshReport, crate::BarkError> {
+        let mut state = self.state.lock().await;
+        stop_task(&mut state.refresh).await;
+        let report = core.inner().shutdown_refresh_manager().await?;
+        Ok(report.as_ref().into())
     }
 
     /// Stop the processor, then start Bark's daemon with `start_daemon`. The
@@ -108,7 +159,8 @@ impl MailboxProcessor {
         if state.task.is_some() {
             info!("[MAILBOX] Stopping processor; the daemon takes over the mailbox");
         }
-        stop_task(&mut state).await;
+        stop_task(&mut state.task).await;
+        stop_task(&mut state.refresh).await;
         start_daemon()?;
         state.daemon = true;
         Ok(())
@@ -144,11 +196,11 @@ impl MailboxProcessor {
     }
 }
 
-async fn stop_task(state: &mut State) {
-    if let Some(task) = state.task.take() {
+async fn stop_task(slot: &mut Option<Task>) {
+    if let Some(task) = slot.take() {
         task.shutdown.cancel();
         if let Err(error) = task.handle.await {
-            warn!("[MAILBOX] Processor task failed: {error}");
+            warn!("Wallet background task failed: {error}");
         }
     }
 }
@@ -614,7 +666,7 @@ mod tests {
             onchain.sync().await.unwrap();
             sender.board_amount(200_000).await.unwrap();
             regtest(&["generate", "6"]);
-            sender.sync().await.unwrap();
+            crate::ffi::board::sync_until_registered(&sender).await;
 
             // The recipient never calls sync() until the concurrency check.
             let holder = recipient.notifications();

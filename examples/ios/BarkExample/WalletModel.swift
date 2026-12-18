@@ -122,6 +122,18 @@ final class WalletModel: ObservableObject {
             options: Bolt11InvoiceOptions(description: "Bark example", expirySecs: 3600)).invoice
     }
 
+    @discardableResult
+    func refresh() async throws -> String {
+        guard let wallet else { throw AppError.message("Open a wallet first.") }
+        let ids = try await wallet.spendableVtxos().map(\.id)
+        switch try await wallet.refreshVtxos(vtxoIds: ids) {
+        case .confirmed(let txid), .unconfirmed(let txid): return txid
+        case .failed(let error): throw AppError.message(error)
+        case .canceled: throw AppError.message("Refresh canceled.")
+        case .pending, nil: return ""
+        }
+    }
+
     /// Signs every spendable VTXO's exit children now, so the exit can be broadcast later without this wallet.
     @discardableResult
     func presignExit() async throws -> (plan: PresignedExits, remaining: RemainingExitTransactions) {
@@ -162,7 +174,7 @@ final class WalletModel: ObservableObject {
                 let result = try await wallet.bolt11InvoiceWith(amountSats: sats, options: Bolt11InvoiceOptions(description: "SDK RegTest", expirySecs: 3600))
                 extra["invoice"] = result.invoice; extra["paymentHash"] = result.paymentHash
             case "claim": _ = try await wallet.tryClaimAllLightningReceives(wait: true)
-            case "refresh": extra["txid"] = try await wallet.refreshVtxos(vtxoIds: wallet.spendableVtxos().map(\.id)) ?? ""
+            case "refresh": extra["txid"] = try await refresh()
             case "offboard": extra["txid"] = try await wallet.offboardVtxos(vtxoIds: wallet.spendableVtxos().prefix(1).map(\.id), bitcoinAddress: destination).txid
             case "estimate":
                 let estimate = try await wallet.estimateEmergencyExitFee(vtxoIds: [], feeRateSatPerVb: 1, destination: onchainAddress)

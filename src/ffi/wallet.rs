@@ -5,7 +5,9 @@ use anyhow::Context;
 
 use crate::config::Config;
 use crate::core::notification::NotificationHolder;
-use crate::core::wallet::{OpenArgs as CoreOpenArgs, Wallet as CoreWallet};
+use crate::core::wallet::{
+    parse_vtxo_ids, ExitList, OpenArgs as CoreOpenArgs, Wallet as CoreWallet,
+};
 use crate::ffi::db::open_sqlite_db;
 use crate::ffi::mailbox::MailboxProcessor;
 use crate::ffi::onchain::OnchainWallet;
@@ -113,6 +115,7 @@ pub async fn init_wallet(
     allow_unreachable_server: bool,
 ) -> Result<(), BarkError> {
     run_async(async move {
+        let datadir = crate::ffi::db::resolve_datadir(datadir)?;
         let db =
             open_sqlite_db(&datadir).with_context(|| format!("opening sqlite in {}", datadir))?;
         let lock_manager = bark::lock_manager::platform_default(Some(&datadir), None)?;
@@ -193,11 +196,6 @@ impl Wallet {
             .await
     }
 
-    pub async fn maintenance_delegated(&self) -> Result<(), BarkError> {
-        self.run(|core| async move { core.maintenance_delegated().await })
-            .await
-    }
-
     // ------------------------------------------------------------------------
     // Address
     // ------------------------------------------------------------------------
@@ -267,6 +265,19 @@ impl Wallet {
     // Balance & VTXOs
     // ------------------------------------------------------------------------
 
+    pub async fn balance_summary(&self) -> Result<types::BalanceSummary, BarkError> {
+        self.run(|core| async move {
+            let summary = core.inner().balance().await?.summary();
+            Ok(types::BalanceSummary {
+                spendable_sats: summary.spendable.to_sat(),
+                needs_refresh_sats: summary.needs_refresh.to_sat(),
+                pending_sats: summary.pending.to_sat(),
+                total_sats: summary.total.to_sat(),
+            })
+        })
+        .await
+    }
+
     pub async fn balance(&self) -> Result<types::Balance, BarkError> {
         self.run(|core| async move { core.balance().await }).await
     }
@@ -326,7 +337,8 @@ impl Wallet {
     /// Every VTXO must currently be held by `expected_holder` or nothing is
     /// unlocked; that is what stops cleanup freeing a VTXO a payment or
     /// in-flight round has since claimed. Leaving it unset bypasses the guard
-    /// entirely, so reserve that for recovery.
+    /// entirely, so reserve that for recovery. Two-user HTLCs always require
+    /// claim or refund and cannot be unlocked manually.
     pub async fn unlock_vtxos(
         &self,
         vtxo_ids: Vec<String>,
@@ -439,6 +451,16 @@ impl Wallet {
             .await
     }
 
+    /// Local history ID for the latest send attempt, including settled payments.
+    /// Returns None if the attempt has no recorded movement.
+    pub async fn lightning_send_movement_id(
+        &self,
+        payment_hash: String,
+    ) -> Result<Option<u32>, BarkError> {
+        self.run(|core| async move { core.lightning_send_movement_id(payment_hash).await })
+            .await
+    }
+
     /// Cheap "has this invoice ever been paid?", answered from the local fact
     /// table without consulting the server.
     pub async fn is_invoice_paid(&self, payment_hash: String) -> Result<bool, BarkError> {
@@ -477,9 +499,13 @@ impl Wallet {
         amount_sats: u64,
         description: Option<String>,
         #[boltffi::default(None)] token: Option<String>,
+        #[boltffi::default(None)] expiry_secs: Option<u32>,
     ) -> Result<types::LightningInvoice, BarkError> {
-        self.run(|core| async move { core.bolt11_invoice(amount_sats, description, token).await })
-            .await
+        self.run(|core| async move {
+            core.bolt11_invoice(amount_sats, description, token, expiry_secs)
+                .await
+        })
+        .await
     }
 
     /// Create an invoice whose claimed VTXO is delivered to `claim_destination`
@@ -502,10 +528,17 @@ impl Wallet {
         claim_destination: String,
         #[boltffi::default(None)] description: Option<String>,
         #[boltffi::default(None)] token: Option<String>,
+        #[boltffi::default(None)] expiry_secs: Option<u32>,
     ) -> Result<types::LightningInvoice, BarkError> {
         self.run(|core| async move {
-            core.bolt11_invoice_for_address(amount_sats, claim_destination, description, token)
-                .await
+            core.bolt11_invoice_for_address(
+                amount_sats,
+                claim_destination,
+                description,
+                token,
+                expiry_secs,
+            )
+            .await
         })
         .await
     }
@@ -576,8 +609,122 @@ impl Wallet {
     }
 
     // ------------------------------------------------------------------------
-    // Arkoor
+    // Arkoor and user-to-user HTLCs
     // ------------------------------------------------------------------------
+
+    /// Return every full HTLC VTXO, hex encoded. Send the whole package to
+    /// the claimer out of band. expiryHeight is an absolute block height.
+    pub async fn create_htlc(
+        &self,
+        amount_sats: u64,
+        claim_pubkey: String,
+        payment_hash: String,
+        expiry_height: u32,
+    ) -> Result<Vec<String>, BarkError> {
+        self.run(|core| async move {
+            core.create_htlc(amount_sats, claim_pubkey, payment_hash, expiry_height)
+                .await
+        })
+        .await
+    }
+
+    /// Claim a complete package for the agreed amount. Bark may persist the
+    /// claim before returning an error. Check pending claims and sync to resume.
+    /// Returned VTXOs describe the outputs without their local wallet state.
+    pub async fn claim_htlc(
+        &self,
+        encoded_vtxos: Vec<String>,
+        preimage: String,
+        expected_amount_sats: u64,
+    ) -> Result<Vec<types::Vtxo>, BarkError> {
+        self.run(|core| async move {
+            core.claim_htlc(encoded_vtxos, preimage, expected_amount_sats)
+                .await
+        })
+        .await
+    }
+
+    /// Includes known Lightning receive preimages. Keep the result private.
+    pub async fn htlc_preimage(&self, payment_hash: String) -> Result<Option<String>, BarkError> {
+        self.run(|core| async move {
+            let hash = payment_hash.parse().context("invalid payment hash")?;
+            Ok(core
+                .inner()
+                .htlc_preimage(hash)
+                .await?
+                .map(|p| p.to_string()))
+        })
+        .await
+    }
+
+    pub async fn htlc_vtxos(&self) -> Result<Vec<types::Vtxo>, BarkError> {
+        self.run(|core| async move {
+            Ok(core
+                .inner()
+                .htlc_vtxos()
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn pending_htlc_sends(&self) -> Result<Vec<types::PendingHtlcSend>, BarkError> {
+        self.run(|core| async move {
+            Ok(core
+                .inner()
+                .pending_htlc_sends()
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn pending_htlc_receives(&self) -> Result<Vec<types::PendingHtlcReceive>, BarkError> {
+        self.run(|core| async move {
+            Ok(core
+                .inner()
+                .pending_htlc_receives()
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
+
+    /// Drive claims, learn settled preimages and refund expired contracts.
+    /// Individual actions may remain pending after a successful sync.
+    pub async fn sync_pending_htlcs(&self) -> Result<(), BarkError> {
+        self.run(|core| async move {
+            core.inner().chain().invalidate_caches().await;
+            Ok(core.inner().sync_pending_htlcs().await?)
+        })
+        .await
+    }
+
+    pub async fn pending_arkoor_receives(
+        &self,
+    ) -> Result<Vec<types::PendingArkoorReceive>, BarkError> {
+        self.run(|core| async move {
+            Ok(core
+                .inner()
+                .pending_arkoor_receives()
+                .await?
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn sync_pending_arkoor_receives(&self) -> Result<(), BarkError> {
+        self.run(|core| async move { Ok(core.inner().sync_pending_arkoor_receives().await?) })
+            .await
+    }
 
     /// Send an out-of-round payment to an Ark address. Returns the id of the
     /// `Movement` that records it.
@@ -734,12 +881,157 @@ impl Wallet {
     // Refresh
     // ------------------------------------------------------------------------
 
-    pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> Result<Option<String>, BarkError> {
+    /// The requested inputs plus any additional VTXOs Bark would refresh.
+    pub async fn interactive_refresh_set(
+        &self,
+        vtxo_ids: Vec<String>,
+    ) -> Result<Vec<String>, BarkError> {
+        self.run(|core| async move {
+            let inputs = core
+                .inner()
+                .interactive_refresh_set(parse_vtxo_ids(&vtxo_ids)?)
+                .await?;
+            Ok(inputs.iter().map(ToString::to_string).collect())
+        })
+        .await
+    }
+
+    pub async fn vtxos_within_participation_limits(
+        &self,
+        vtxo_ids: Vec<String>,
+    ) -> Result<Vec<String>, BarkError> {
+        self.run(|core| async move {
+            let inputs = core
+                .inner()
+                .vtxos_within_participation_limits(parse_vtxo_ids(&vtxo_ids)?)
+                .await?;
+            Ok(inputs.iter().map(ToString::to_string).collect())
+        })
+        .await
+    }
+
+    /// Register without waiting for the round. Drive it with the daemon or progressPendingRounds.
+    pub async fn join_next_round_refresh(
+        &self,
+        vtxo_ids: Vec<String>,
+    ) -> Result<Option<types::RoundState>, BarkError> {
+        self.run(|core| async move {
+            let round = core
+                .inner()
+                .join_next_round_refresh(parse_vtxo_ids(&vtxo_ids)?)
+                .await?;
+            Ok(round.map(|r| r.unlock().into()))
+        })
+        .await
+    }
+
+    /// Return every participation covering the requested inputs. Omit the
+    /// height for the next round. Earlier scheduled heights take precedence.
+    pub async fn request_delegated_refresh(
+        &self,
+        vtxo_ids: Vec<String>,
+        #[boltffi::default(None)] scheduled_height: Option<u32>,
+    ) -> Result<Vec<types::RoundState>, BarkError> {
+        self.run(|core| async move {
+            let rounds = core
+                .inner()
+                .request_delegated_refresh(
+                    parse_vtxo_ids(&vtxo_ids)?,
+                    scheduled_height.map(Into::into),
+                )
+                .await?;
+            Ok(rounds.into_iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    /// Subscribe to changes and reports without starting a worker.
+    pub fn refresh_manager(&self) -> crate::RefreshManager {
+        crate::RefreshManager::new(self.core.inner().refresh_manager())
+    }
+
+    /// Current chain height for choosing an absolute HTLC or board expiry.
+    pub async fn tip_height(&self) -> Result<u32, BarkError> {
+        self.run(|core| async move {
+            core.inner().chain().invalidate_caches().await;
+            Ok(core.inner().chain().tip().await?.into())
+        })
+        .await
+    }
+
+    pub fn vtxo_refresh_schedule_freeze(&self) -> u32 {
+        self.core
+            .inner()
+            .config()
+            .vtxo_refresh_schedule_freeze()
+            .into()
+    }
+
+    pub fn refresh_generation(&self) -> u64 {
+        self.core.inner().refresh_manager().generation()
+    }
+
+    pub fn refresh_flush_due(&self, tip_height: u32) -> bool {
+        self.core
+            .inner()
+            .refresh_manager()
+            .flush_due(tip_height.into())
+    }
+
+    pub fn latest_refresh_report(&self) -> Option<types::RefreshReport> {
+        let rx = self.core.inner().refresh_manager().reports();
+        let report = rx.borrow().clone();
+        report.as_deref().map(Into::into)
+    }
+
+    /// Force a flush. Bark returns this report directly without publishing it.
+    pub async fn flush_refresh_schedule(&self) -> Result<types::RefreshReport, BarkError> {
+        self.run(|core| async move { Ok((&core.inner().flush_refresh_schedule().await?).into()) })
+            .await
+    }
+
+    pub async fn flush_refresh_schedule_if_due(
+        &self,
+    ) -> Result<Option<types::RefreshReport>, BarkError> {
+        self.run(|core| async move {
+            Ok(core
+                .inner()
+                .flush_refresh_schedule_if_due()
+                .await?
+                .as_deref()
+                .map(Into::into))
+        })
+        .await
+    }
+
+    /// Start Bark's standalone scheduler and tip watcher. Idempotent while
+    /// running. The full daemon takes over this work when started.
+    pub async fn run_refresh_manager(&self) -> Result<(), BarkError> {
+        let background = self.mailbox.clone();
+        let db_path = self.db_path.clone();
+        self.run(|core| async move { background.start_refresh(core, db_path).await })
+            .await
+    }
+
+    /// Drain the standalone worker and publish a final flush report. This
+    /// does not stop the full daemon or prevent future syncs from scheduling.
+    pub async fn shutdown_refresh_manager(&self) -> Result<types::RefreshReport, BarkError> {
+        let background = self.mailbox.clone();
+        self.run(|core| async move { background.shutdown_refresh(&core).await })
+            .await
+    }
+
+    pub async fn refresh_vtxos(
+        &self,
+        vtxo_ids: Vec<String>,
+    ) -> Result<Option<types::RoundStatus>, BarkError> {
         self.run(|core| async move { core.refresh_vtxos(vtxo_ids).await })
             .await
     }
 
-    pub async fn maintenance_refresh(&self) -> Result<Option<String>, BarkError> {
+    pub async fn maintenance_refresh(
+        &self,
+    ) -> Result<Option<types::MaintenanceRefresh>, BarkError> {
         self.run(|core| async move { core.maintenance_refresh().await })
             .await
     }
@@ -752,10 +1044,8 @@ impl Wallet {
             .await
     }
 
-    /// Schedule a delegated refresh for `scheduled_height` instead of the next
-    /// round. The refresh fee is priced against the VTXO's remaining lifetime at
-    /// that height, and the server charges less the closer a VTXO is to expiry,
-    /// so scheduling further out never costs more than refreshing now.
+    /// Request a delegated refresh at this height. An earlier schedule is
+    /// preserved. Check the returned state for the effective height and inputs.
     pub async fn refresh_vtxos_scheduled(
         &self,
         vtxo_ids: Vec<String>,
@@ -847,6 +1137,11 @@ impl Wallet {
     // Info
     // ------------------------------------------------------------------------
 
+    pub async fn sync_pending_recovery(&self) -> Result<(), BarkError> {
+        self.run(|core| async move { Ok(core.inner().sync_pending_recovery().await?) })
+            .await
+    }
+
     pub async fn properties(&self) -> Result<types::WalletProperties, BarkError> {
         self.run(|core| async move { core.properties().await })
             .await
@@ -926,34 +1221,112 @@ impl Wallet {
             .await
     }
 
+    /// The eligible inputs of startExitForEntireWallet, without starting it.
+    pub async fn entire_wallet_exit_vtxos(&self) -> Result<Vec<types::Vtxo>, BarkError> {
+        self.run(|core| async move {
+            let mut eligible = Vec::new();
+            for v in core.inner().exit_mgr().entire_wallet_exit_vtxos().await? {
+                eligible.push(core.inner().get_vtxo_by_id(v.id()).await?.into());
+            }
+            Ok(eligible)
+        })
+        .await
+    }
+
+    pub async fn list_live_exits(
+        &self,
+        include_history: bool,
+        include_transactions: bool,
+    ) -> Result<Vec<types::ExitTransactionStatus>, BarkError> {
+        self.run(|core| async move {
+            core.list_exits(ExitList::Live, include_history, include_transactions)
+                .await
+        })
+        .await
+    }
+
+    pub async fn list_finished_exits(
+        &self,
+        include_history: bool,
+        include_transactions: bool,
+    ) -> Result<Vec<types::ExitTransactionStatus>, BarkError> {
+        self.run(|core| async move {
+            core.list_exits(ExitList::Finished, include_history, include_transactions)
+                .await
+        })
+        .await
+    }
+
     pub async fn list_all_exits(
         &self,
         include_history: bool,
         include_transactions: bool,
     ) -> Result<Vec<types::ExitTransactionStatus>, BarkError> {
         self.run(|core| async move {
-            core.list_all_exits(include_history, include_transactions)
+            core.list_exits(ExitList::All, include_history, include_transactions)
                 .await
         })
         .await
     }
 
     pub async fn board_amount(&self, amount_sats: u64) -> Result<types::PendingBoard, BarkError> {
-        self.run(|core| async move { core.board_amount(amount_sats).await })
-            .await
+        self.run(|core| async move {
+            core.board(types::OnchainSendAmount::Amount { amount_sats }, None)
+                .await
+        })
+        .await
     }
 
     pub async fn board_all(&self) -> Result<types::PendingBoard, BarkError> {
-        self.run(|core| async move { core.board_all().await }).await
-    }
-
-    /// A fresh address to fund a board from elsewhere. Persist the result,
-    /// fund it immediately and pass it unchanged to `board_psbt`.
-    pub async fn board_funding_address(&self) -> Result<types::BoardFundingAddress, BarkError> {
-        self.run(|core| async move { core.board_funding_address().await })
+        self.run(|core| async move { core.board(types::OnchainSendAmount::DrainAll, None).await })
             .await
     }
 
+    /// Board a fixed amount or all funds with a specific absolute expiry.
+    pub async fn board_with_expiry(
+        &self,
+        amount: types::OnchainSendAmount,
+        expiry_height: u32,
+    ) -> Result<types::PendingBoard, BarkError> {
+        self.run(|core| async move { core.board(amount, Some(expiry_height)).await })
+            .await
+    }
+
+    /// Start a short-lived server session. Pass the entire record unchanged to
+    /// `board_psbt` promptly, before broadcasting the funding transaction.
+    pub async fn board_funding_address(&self) -> Result<types::BoardFundingAddress, BarkError> {
+        self.run(|core| async move { core.board_funding_address(None).await })
+            .await
+    }
+
+    pub async fn board_funding_address_with_expiry(
+        &self,
+        expiry_height: u32,
+    ) -> Result<types::BoardFundingAddress, BarkError> {
+        self.run(|core| async move { core.board_funding_address(Some(expiry_height)).await })
+            .await
+    }
+
+    /// Only for recovering an existing external board funded before cosign sessions.
+    pub async fn legacy_board_funding_address(
+        &self,
+        keypair_index: u32,
+        expiry_height: u32,
+    ) -> Result<types::BoardFundingAddress, BarkError> {
+        self.run(|core| async move {
+            let key = core.inner().peek_keypair(keypair_index).await?;
+            #[allow(deprecated)]
+            let funding = core
+                .inner()
+                .legacy_board_funding_address(key.public_key(), expiry_height.into())
+                .await?;
+            Ok((&funding).into())
+        })
+        .await
+    }
+
+    /// The session signs one funding transaction. A changed transaction needs a
+    /// fresh address. Never broadcast before this succeeds or change its txid.
     pub async fn board_psbt(
         &self,
         psbt_base64: String,
@@ -1174,8 +1547,9 @@ impl Wallet {
     // Server
     // ------------------------------------------------------------------------
 
-    pub async fn refresh_server(&self) -> Result<(), BarkError> {
-        self.run(|core| async move { core.refresh_server().await })
+    /// Establish and validate a replacement connection to the Ark server.
+    pub async fn reconnect_server(&self) -> Result<(), BarkError> {
+        self.run(|core| async move { core.reconnect_server().await })
             .await
     }
 
@@ -1508,6 +1882,8 @@ impl Wallet {
         onchain: Option<Arc<tokio::sync::RwLock<dyn bark::onchain::OnchainWalletTrait>>>,
     ) -> Result<Self, BarkError> {
         run_async(async move {
+            let mut args = args;
+            args.datadir = crate::ffi::db::resolve_datadir(args.datadir)?;
             let daemon = args.run_daemon;
             let path = crate::ffi::db::sqlite_path(&args.datadir);
             if !args.create_if_not_exists {
@@ -1645,7 +2021,7 @@ mod noah_p1_tests {
             let board = consistent(&wallet).await;
             assert_eq!(board.pending_board_sats,boarded.amount_sats);
             assert_eq!(board.total_sats,boarded.amount_sats);
-            regtest(&["generate","6"]); wallet.sync().await.unwrap();
+            regtest(&["generate","6"]); crate::ffi::board::sync_until_registered(&wallet).await;
             let funded = consistent(&wallet).await;
             assert_eq!(funded.spendable_sats,boarded.amount_sats);
             let destination = recipient.new_address().await.unwrap();
@@ -1673,9 +2049,10 @@ mod noah_p1_tests {
             assert_eq!(pending.spendable_sats,0);
             offboard.await.unwrap().unwrap();
             let vtxo = recipient.spendable_vtxos().await.unwrap().remove(0);
+            // Observe expiry at the new tip before sync imports a delegated replacement.
             let tip: u32 = regtest(&["bcli","getblockcount"]).parse().unwrap();
             regtest(&["generate",&(vtxo.expiry_height-tip+1).to_string()]);
-            recipient.sync().await.unwrap();
+            assert!(recipient.tip_height().await.unwrap()>vtxo.expiry_height);
             let expired = consistent(&recipient).await;
             assert_eq!(expired.needs_refresh_sats,10_000);
             assert_eq!(expired.spendable_sats,0);
@@ -1709,7 +2086,10 @@ mod noah_p1_tests {
             let board = wallet.board_amount(100_000).await.unwrap();
             assert!(!board.vtxo_ids.is_empty());
             regtest(&["generate","6"]);
-            wallet.sync().await.unwrap();
+            crate::ffi::board::sync_until_registered(&wallet).await;
+            let rounds = wallet.sync_pending_rounds().await.unwrap();
+            assert_eq!(rounds.len(), 1);
+            assert_eq!(rounds[0].status, crate::RoundOutcome::Pending);
             let movement = wallet.history().await.unwrap().into_iter().find(|m| m.subsystem_kind=="board").unwrap();
             wallet.update_history_metadata(movement.id,"{\"note\":\"Noah native\"}".into()).await.unwrap();
             let updated = wallet.history().await.unwrap().into_iter().find(|m| m.id==movement.id).unwrap();
@@ -1733,7 +2113,6 @@ mod noah_p1_tests {
             assert_eq!(auth.expiry,2_000_000_000);
             assert!(!auth.encoded.is_empty());
             assert!(wallet.mailbox_authorization_at(i64::MAX).is_err());
-            assert!(wallet.sync_pending_rounds().await.unwrap().is_empty());
             let id = wallet.spendable_vtxos().await.unwrap()[0].id.clone();
             assert!(!wallet.get_vtxo_by_id(id.clone()).await.unwrap().server_pubkey.is_empty());
             wallet.start_exit_for_vtxos(vec![id.clone()]).await.unwrap();
@@ -1765,7 +2144,7 @@ mod noah_p1_tests {
             let all = wallet.board_all().await.unwrap();
             assert!(!all.vtxo_ids.is_empty());
             regtest(&["generate","6"]);
-            wallet.sync().await.unwrap();
+            crate::ffi::board::sync_until_registered(&wallet).await;
             assert!(all.vtxo_ids.iter().all(|id| !id.is_empty()));
         });
     }
@@ -1809,7 +2188,7 @@ mod dropped_vtxo_exit_tests {
             onchain.sync().await.unwrap();
             wallet.board_amount(50_000).await.unwrap();
             regtest(&["generate","6"]);
-            wallet.sync().await.unwrap();
+            crate::ffi::board::sync_until_registered(&wallet).await;
             let vtxos = wallet.spendable_vtxos().await.unwrap();
             assert_eq!(vtxos.len(),2);
             let (dropped,kept) = (vtxos[0].id.clone(),vtxos[1].id.clone());

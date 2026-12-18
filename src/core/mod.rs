@@ -1,3 +1,4 @@
+pub(crate) mod htlc;
 pub mod notification;
 pub mod onchain;
 mod prepared_board;

@@ -1,8 +1,11 @@
 pub mod custom_onchain_wallet;
 pub mod db;
+pub use db::{read_datadir_info, wallet_exists, DatadirInfo};
 pub mod logger;
 pub(crate) mod mailbox;
 pub mod onchain;
+mod refresh;
+pub use refresh::RefreshManager;
 pub mod runtime;
 pub mod wallet;
 
@@ -21,3 +24,7 @@ pub(crate) fn regtest_url(port_var: &str, default: &str) -> String {
         std::env::var(port_var).unwrap_or(default.into())
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/board.rs"]
+pub(crate) mod board;

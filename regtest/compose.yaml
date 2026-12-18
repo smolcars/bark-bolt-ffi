@@ -15,7 +15,7 @@ services:
     environment: { POSTGRES_DB: bark-server-db, POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres }
     volumes: [postgres:/var/lib/postgresql/data, "./init.sql:/docker-entrypoint-initdb.d/01-cln.sql:ro"]
     healthcheck:
-      test: [CMD, pg_isready, -U, postgres]
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
       interval: 2s
       timeout: 3s
       retries: 60
@@ -33,16 +33,36 @@ services:
       timeout: 3s
       retries: 60
   captaind:
-    # Built from c84367fe (the bark-0.9.0 tag; server code as server-0.9.0).
-    image: niteshbalusu/captaind:nightly-2026-11-19@sha256:ec32ee1880265dc2d0ec4684ae5b4fb5929a2f437572a9437002af0fb93e8acc
+    # 38860ed8 has the same server code as server-0.9.3 (cc63468c).
+    image: niteshbalusu/captaind:nightly-2026-12-18@sha256:65c320598b9ec81040eb3a67b68621d7bfd68e86a9a59f380d8140b1b4fe4240
     environment: { CAPTAIND_CONFIG_PATH: /config/captaind.toml }
     volumes: [server:/data/captaind, cln:/data/cln, "./captaind.toml:/config/captaind.toml:ro"]
     ports: ["127.0.0.1:${ARK_PORT:-3635}:3535"]
     depends_on:
       postgres: {condition: service_healthy}
       cln: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, captaind, rpc, wallet]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  watchmand:
+    # Upstream ships the static server binaries for x86_64 only.
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: watchmand.Dockerfile
+    network_mode: service:captaind
+    volumes: [server:/data/captaind:ro, "./watchmand.toml:/config/watchmand.toml:ro"]
+    depends_on:
+      captaind: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /watchmand, rpc, wallet]
+      interval: 2s
+      timeout: 3s
+      retries: 60
   bark:
-    image: niteshbalusu/bark:nightly-2026-11-19@sha256:dde5f8e29435c37dc016367bb9ac95f951cd2cb549cc499b4b85d30944d8e907
+    image: niteshbalusu/bark:nightly-2026-12-18@sha256:7218929dde466e57ab69b4170254bfb4721d2a16737590575e2f3e50862fed8c
     entrypoint: [bark]
     profiles: [cli]
     volumes: [wallets:/wallets]

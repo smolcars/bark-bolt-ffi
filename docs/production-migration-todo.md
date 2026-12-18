@@ -1,6 +1,8 @@
 # Production migration checklist
 
-Status: task 22 moves to Bark 0.8.0 and adds Lightning send options,
+Task 36 covers the Bark 0.9.3 migration for SDK v0.14.0.
+
+Earlier milestones include the move to Bark 0.8.0 and Lightning send options,
 payment-request parsing, BIP 321 receive URIs and movement ids (v0.6.0).
 Original tasks 00–20 are complete. Noah follow-up 21 ships its supported
 scope in [v0.5.0](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.5.0):
@@ -25,8 +27,8 @@ Noah was notified. [Release verification](validation/v050-release.json) and
   Breaking SDK API changes are allowed; preserve existing wallet persistence compatibility.
 - Targets: iOS 16+, macOS 13+, Android API 24+, JVM 17. Retain the existing
   native ABI matrix unless a documented platform decision changes it.
-- Pin Bark master bfbe6b7c3088a09dd4e81c4ac24cdc763a627a8c and BoltFFI 0.31.1.
-  Matching October 19 Bark/captaind user images are verified and digest-pinned.
+- Pin Bark and BoltFFI. Task 36 moves the source pin to Bark 0.9.3 and
+  keeps BoltFFI 0.31.1. See that task for the matching RegTest versions.
 - Preserve the complete API: callbacks, logging, notifications, Lightning,
   recovery, boarding, refresh, offboarding, exits and onchain operations.
 - Actually run both apps on simulator/emulator against RegTest, and create
@@ -78,6 +80,110 @@ different claims. Record them separately; do not mark one from evidence of anoth
   during final cleanup. Its history remains in earlier commits.
 
 ## Tasks
+
+### 36 — Bark 0.9.3
+
+**Engineering plan and affected paths**
+
+- Compare upstream `lib-0.9.0..lib-0.9.3` including intervening releases.
+  Pin all four dependencies in `Cargo.toml` and `Cargo.lock` to `cc63468c`.
+  Record new wallet APIs, differences from upstream UniFFI, database changes
+  and rollout order in `docs/migration.md` and `CHANGELOG.md`. Keep published
+  artifacts and SwiftPM release staging separate from the source bump.
+- Adapt `src/config.rs`, `src/types.rs`, `src/core/{wallet,onchain,prepared_onchain}.rs`
+  and `src/ffi/{wallet,custom_onchain_wallet}.rs` to Bark's daemon, refresh,
+  chain cache and timestamp APIs. Handle the optional address key in
+  `src/functions.rs`. Keep wallet ownership and Tokio dispatch,
+  preserve Unix time units and direct chain checks, expose typed refresh results,
+  server limits and reconnection, and update `docs/api-baseline.json` and
+  affected native examples. Inventory separate new workflows such as HTLCs.
+- Carry the full server cosign session through external and prepared boards.
+  In `src/core/prepared_board.rs`, request the session with the public server
+  client and a peeked wallet key to preserve write-free preparation. Check
+  pinned keys, expiry, fees, input reservations and exact funding bytes.
+  Keep validation, signing, checkpoints and legacy recovery in Bark.
+- Verify matching images in `regtest/compose.yaml` and adjust
+  `regtest/captaind.toml` and `scripts/ark-dev.sh` if required. New boards
+  require watchmand to create the VTXO. Add `regtest/watchmand.toml` and
+  `regtest/watchmand.Dockerfile` with the verified upstream release binary,
+  the isolated server volume mounted read-only and no extra exposed ports. Run Rust tests
+  including `tests/{payments,prepared_board}.rs` on a fresh isolated project,
+  fmt, Clippy, Python/shell checks, local Apple/Android builds, API parity
+  and Swift/JVM contracts. The first live run showed that board acceptance
+  and confirmation can precede watchmand registration. Wait for actual
+  completion in `tests/support/board.rs`, `src/ffi/{mod,mailbox,wallet}.rs`,
+  `tests/{exit_estimate,payments,prepared_board}.rs` and both host contract
+  suites. Assert scheduled refreshes after sync and verify the consumed
+  session cannot be used again. The first exit run also showed stale
+  confirmations after mining. Invalidate Bark's cache on explicit exit and
+  board sync in `src/core/wallet.rs` and rerun the claim through reopen.
+  Add the local Lightning movement lookup to both wallet layers and the
+  baseline. Verify unknown, invalid and settled payment hashes and the
+  history link in `tests/payments.rs`. Exercise reconnection in both host
+  contracts and test upgrade from a temporary 0.9.0 database.
+  A fresh BDK locktime can exceed the Ark wallet's cached tip. Refresh
+  the tip before boarding in `src/core/{wallet,prepared_board}.rs`. Use
+  Bark's URL normalization and 60-second Esplora timeout for the independent
+  scan client in `src/core/onchain.rs`. Repeat the live and native checks.
+  Update the source version and RegTest prerequisites in `README.md`
+  and record local results in `docs/validation/bark-093-2026-12-18.md`.
+  Exercise typed delegated maintenance in `tests/payments.rs` just before
+  and exactly at the new RegTest refresh threshold. Check the returned
+  round ID and inputs. Keep release staging and CI results separate.
+
+**v0.14.0 binding plan**
+
+- Finish the Swift and Kotlin surface for Bark 0.9.3. Remove the unused
+  daemon wake API. Keep server code upstream. The Compose changes above are
+  only the isolated test dependencies for the SDK.
+- Use `src/{types,functions}.rs`, `src/core/{mod,wallet,htlc}.rs` and
+  `src/ffi/wallet.rs` to expose creation, out-of-band transfer of full encoded
+  HTLC VTXOs, claim, preimage lookup, pending sends and receives, sync and
+  refund observation. Preserve upstream key, claim, settlement and expiry
+  checks. Reject invalid or repeated inputs before claim. Expose policy
+  details on decoded and stored VTXOs. Keep preimages out of pending records
+  and errors. Include pending arkoor receives and registration progress.
+- Add planning, round registration, all delegated results and complete flush
+  reports through the wallet and typed records. Own one optional standalone
+  refresh task per wallet alongside the mailbox task in `src/ffi/mailbox.rs`.
+  Use Bark's tip watcher and manager. Serialize daemon handoff, shutdown and
+  drop, finish in-flight work, expose the latest report and changes without
+  retaining the wallet. Test start, repeated start, report, stop and handoff.
+- Expose balance summary, pending recovery sync, live and terminal exits,
+  exit eligibility, and board expiry selection. In `src/ffi/{db,mod}.rs`
+  share the existing read-only SQLite identity checks with datadir inspection.
+  Keep wallet identity, reservations and existing pending-board recovery.
+  Normalize local file URIs at both wallet boundaries in `src/ffi/onchain.rs`
+  and `src/ffi/wallet.rs` as well as inspection. Match upstream's handling of
+  ambiguous URI paths. Put payment and report records under `src/types/`,
+  and cancellable report waits in `src/ffi/refresh.rs`. Check typed invoice
+  expiry, HTLC policy, read-only identity and cancellation in host tests.
+- Bump Cargo and the derived Gradle version to 0.14.0. Update release notes,
+  migration guide and `docs/api-baseline.json`. Stage SwiftPM release files
+  only at release time. Exercise live two-wallet claim, expiry refund,
+  refresh and exit behavior in `tests/{payments,prepared_board}.rs`, plus
+  generated Swift and Kotlin contracts. Build SDKs and examples, rerun
+  Rust and tooling checks and record outcomes before the PR. Review the
+  committed changes locally before pushing. Check hosted CI separately.
+- Protect two-user HTLCs from generic recovery unlock in the core wallet.
+  Verify that the entire batch stays locked and can still settle. Observe the
+  expired balance after rolling the tip forward but before sync imports a
+  scheduled replacement in Rust, Swift and Kotlin. Gate RegTest
+  CLN startup on PostgreSQL's TCP listener in the Compose fixture. Confirm
+  on a fresh isolated stack. Use separate application IDs for device checks.
+
+**Implementation and local results**
+
+The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
+lists the breaking calls, new APIs, refresh defaults and safe board workflow.
+The [validation record](validation/bark-093-2026-12-18.md) includes commands,
+transaction IDs and remaining limits. All 128 Rust tests with RegTest enabled,
+19 Swift contracts and 18 JVM contracts passed. Both arm64 example apps built.
+All 18 tests also passed with the packaged JAR. The upgrade retained the
+fingerprint, transaction ID, single movement and 99,670 spendable sats.
+The Android example connected and synced. The iOS example launched, but
+the simulator rejected touch input. Hosted CI, optimized release builds and
+publication are separate checks.
 
 ### 35 — RoundState input VTXO IDs (v0.13.0)
 

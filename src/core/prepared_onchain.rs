@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use anyhow::{ensure, Context};
-use bark::chain::ChainSource;
+use bark::chain::CachedChainSource;
 use bark::onchain::bdk_wallet::chain::{Indexer, Merge};
 use bark::onchain::{bdk_wallet, CpfpError, MakeCpfpFees, OnchainWallet, OnchainWalletTrait};
 use bitcoin::{Address, Amount, FeeRate, OutPoint, Psbt, Script, Transaction, Txid};
@@ -83,19 +83,22 @@ pub(crate) async fn check_board_inputs(
 
 async fn board_inputs(db: &dyn bark::persist::BarkPersister) -> anyhow::Result<Vec<OutPoint>> {
     let mut inputs = Vec::new();
-    for board in db
-        .get_all_wallet_action_checkpoints()
-        .await?
-        .into_iter()
-        .filter_map(|cp| cp.into_board())
-    {
-        inputs.extend(
-            board
-                .funding()?
-                .input
-                .iter()
-                .map(|input| input.previous_output),
-        );
+    for checkpoint in db.get_all_wallet_action_checkpoints().await? {
+        // Legacy checkpoints embed the funding transaction. New boards keep
+        // the PSBT separately. Fail closed if its reservation cannot be read.
+        let stored;
+        let funding = if let Some(board) = checkpoint.as_board() {
+            stored = db
+                .get_board(&board.id)
+                .await?
+                .context("missing pending board")?;
+            &stored.funding_psbt.unsigned_tx
+        } else if let Some(board) = checkpoint.as_board_legacy() {
+            board.funding()?
+        } else {
+            continue;
+        };
+        inputs.extend(funding.input.iter().map(|input| input.previous_output));
     }
     Ok(inputs)
 }
@@ -164,7 +167,7 @@ impl WalletState {
 
     pub async fn send(
         &mut self,
-        chain: &ChainSource,
+        chain: &CachedChainSource,
         address: Address,
         amount: Amount,
         fee_rate: FeeRate,
@@ -179,7 +182,7 @@ impl WalletState {
 
     pub async fn drain(
         &mut self,
-        chain: &ChainSource,
+        chain: &CachedChainSource,
         address: Address,
         fee_rate: FeeRate,
     ) -> anyhow::Result<Txid> {
@@ -401,7 +404,7 @@ impl OnchainWalletTrait for WalletState {
     async fn address(&mut self) -> anyhow::Result<Address> {
         self.wallet.address().await
     }
-    async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()> {
+    async fn sync(&mut self, chain: &CachedChainSource) -> anyhow::Result<()> {
         self.wallet.sync(chain).await
     }
     async fn is_mine(&self, script: &Script) -> anyhow::Result<bool> {

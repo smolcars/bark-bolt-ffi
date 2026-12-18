@@ -1,3 +1,6 @@
+#[path = "support/board.rs"]
+mod board;
+
 use bark_bolt_ffi::wallet::WalletOpenArgs;
 use bark_bolt_ffi::{
     generate_mnemonic, BarkErrorCode, BroadcastOutcome, Config, ExitState, ExitTxStatus, Network,
@@ -63,6 +66,8 @@ fn live_prepared_board_exact_fees_reservations_status_and_cancel_reopen() {
             assert_eq!(wallet.prepare_board(OnchainSendAmount::DrainAll,rate,true, None).await.unwrap_err().code,BarkErrorCode::InvalidFeeRate);
         }
         assert_eq!(wallet.prepare_board(OnchainSendAmount::Amount {amount_sats:1},10,true, None).await.unwrap_err().code,BarkErrorCode::BelowMinimumBoardAmount);
+        // The minimum applies to the VTXO after the Ark fee.
+        assert_eq!(wallet.prepare_board(OnchainSendAmount::Amount {amount_sats:20_000},10,true, None).await.unwrap_err().code,BarkErrorCode::BelowMinimumBoardAmount);
         assert_eq!(wallet.prepare_board(OnchainSendAmount::Amount {amount_sats:500_000},10,true, None).await.unwrap_err().code,BarkErrorCode::InsufficientFunds);
         assert_eq!(files(directory.path()),before);
         let preview = wallet.prepare_board(OnchainSendAmount::DrainAll,10,true, None).await.unwrap();
@@ -91,6 +96,12 @@ fn live_prepared_board_exact_fees_reservations_status_and_cancel_reopen() {
         assert!(matches!(not_attempted.broadcast, BroadcastOutcome::NotAttempted { .. }));
         assert_eq!(wallet.transaction_status(prepared.txid.clone()).await.unwrap(), TransactionStatus::NotFound);
         assert!(wallet.pending_boards().await.unwrap().is_empty());
+        // The server already cosigned the first transaction. A fresh proposal
+        // must open a new session even though the movement was never stored.
+        assert_eq!(wallet.submit_prepared_board(prepared.id.clone()).await.unwrap_err().code, BarkErrorCode::PreparedBoardChanged);
+        wallet.discard_prepared_board(prepared.id).await.unwrap();
+        let prepared = wallet.prepare_board(OnchainSendAmount::DrainAll,10,true, None).await.unwrap();
+        assert_ne!(prepared.txid, not_attempted.txid);
         connection.execute_batch("DROP TRIGGER fail_board; CREATE TRIGGER fail_board_cache BEFORE INSERT ON bdk_txs BEGIN SELECT RAISE(ABORT, 'board funding cache write failure'); END;").unwrap();
         let cache_failed = wallet.submit_prepared_board(prepared.id.clone()).await.unwrap();
         assert!(matches!(cache_failed.broadcast, BroadcastOutcome::Failed { ref reason } if reason.contains("funding cache write failed")));
@@ -125,10 +136,12 @@ fn live_prepared_board_exact_fees_reservations_status_and_cancel_reopen() {
         wallet.discard_prepared_board(prepared.id).await.unwrap();
         regtest(&["generate","6"]);
         assert!(matches!(wallet.transaction_status(result.txid).await.unwrap(),TransactionStatus::Confirmed {..}));
-        wallet.sync().await.unwrap();
+        board::sync_until_registered(&wallet).await;
         assert_eq!(wallet.balance().await.unwrap().spendable_sats,prepared.net_sats);
         let id=result.vtxo_ids[0].clone();
         wallet.start_exit_for_vtxos(vec![id.clone()]).await.unwrap();
+        assert_eq!(wallet.list_live_exits(false,false).await.unwrap()[0].vtxo_id,id);
+        assert!(wallet.list_finished_exits(false,false).await.unwrap().is_empty());
         assert!(wallet.cancel_exit(id.clone()).await.unwrap().canceled);
         assert!(wallet.get_exit_vtxos().await.unwrap().is_empty());
         drop(wallet); drop(onchain);
@@ -224,7 +237,7 @@ fn live_board_rejects_external_spend_and_claimed_exit_survives_reopen() {
         assert!(matches!(result.broadcast, BroadcastOutcome::Accepted));
         wallet.discard_prepared_board(preview.id).await.unwrap();
         regtest(&["generate", "6"]);
-        wallet.sync().await.unwrap();
+        board::sync_until_registered(&wallet).await;
         onchain.sync().await.unwrap();
         let id = result.vtxo_ids[0].clone();
         let reserved = wallet.prepare_board(OnchainSendAmount::DrainAll, 1, true, None).await.unwrap();
@@ -281,7 +294,8 @@ fn live_board_rejects_external_spend_and_claimed_exit_survives_reopen() {
         .await
         .unwrap();
         assert!(wallet.get_exit_vtxos().await.unwrap().is_empty());
-        let exits = wallet.list_all_exits(true, true).await.unwrap();
+        assert!(wallet.list_live_exits(true,true).await.unwrap().is_empty());
+        let exits = wallet.list_finished_exits(true, true).await.unwrap();
         let exit = exits.iter().find(|exit| exit.vtxo_id == id).unwrap();
         assert!(matches!(exit.state, ExitState::Claimed { .. }));
         assert_eq!(exit.amount_sats, preview.net_sats);
@@ -787,9 +801,31 @@ fn live_external_board_funding_address_round_trip() {
             .unwrap();
         wallet.sync().await.unwrap();
         let tip: u32 = regtest(&["bcli", "getblockcount"]).parse().unwrap();
-        let funding = wallet.board_funding_address().await.unwrap();
-        // RegTest's board_lifetime (4320) is capped at the server's 288-block VTXO lifetime.
-        assert_eq!(funding.expiry_height, tip + 288);
+        assert!(wallet
+            .board_funding_address_with_expiry(tip + 289)
+            .await
+            .is_err());
+        let key = wallet.derive_store_next_keypair().await.unwrap();
+        let legacy = wallet
+            .legacy_board_funding_address(key.index, tip + 200)
+            .await
+            .unwrap();
+        assert_eq!(legacy.user_pubkey, key.public_key);
+        assert!(legacy.session.is_none());
+        let funding = wallet
+            .board_funding_address_with_expiry(tip + 210)
+            .await
+            .unwrap();
+        let session = funding
+            .session
+            .as_ref()
+            .expect("new boards require a session");
+        assert_eq!(
+            hex::decode(&session.ephemeral_server_pubkey).unwrap().len(),
+            33
+        );
+        assert_eq!(hex::decode(&session.server_pub_nonce).unwrap().len(), 66);
+        assert_eq!(funding.expiry_height, tip + 210);
 
         // Another wallet (bitcoind's) funds and finalises the board PSBT.
         let outputs = format!(r#"[{{"{}":0.001}}]"#, funding.address);
@@ -809,6 +845,10 @@ fn live_external_board_funding_address_round_trip() {
         assert_eq!(signed["complete"], true);
         let psbt = signed["psbt"].as_str().unwrap().to_owned();
 
+        let mut missing = funding.clone();
+        missing.session = None;
+        assert!(wallet.board_psbt(psbt.clone(), missing).await.is_err());
+
         // A record that doesn't match a wallet key is refused.
         let mut foreign = funding.clone();
         foreign.user_pubkey =
@@ -819,7 +859,7 @@ fn live_external_board_funding_address_round_trip() {
         assert_eq!(board.amount_sats, 100_000 - 330); // net of RegTest's minimum board fee
         assert_eq!(board.vtxo_ids.len(), 1);
         regtest(&["generate", "2"]);
-        wallet.sync().await.unwrap();
+        board::sync_until_registered(&wallet).await;
         wallet.sync_pending_boards().await.unwrap();
         let vtxo = wallet
             .vtxos()
@@ -906,8 +946,6 @@ fn live_prepared_board_refuses_lifetime_bark_would_refuse() {
             .await
             .unwrap();
         regtest(&["generate", "1"]);
-        // Bark caches the chain tip for a second.
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         assert_eq!(
             wallet
                 .submit_prepared_board(prepared.id.clone())

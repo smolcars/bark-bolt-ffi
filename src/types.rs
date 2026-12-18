@@ -1,8 +1,13 @@
+mod payments;
+mod refresh;
+
 use bark::persist::models::PendingBoard as BarkPendingBoard;
 use bark::WalletVtxo as BarkWalletVtxo;
 use bark::{Balance as BarkBalance, WalletProperties as BarkWalletProperties};
 use bark_bitcoin_ext::AmountExt;
 use bitcoin::Network as BtcNetwork;
+pub use payments::*;
+pub use refresh::*;
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -162,17 +167,22 @@ impl From<BarkBalance> for Balance {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+#[boltffi::data]
+pub struct BalanceSummary {
+    pub spendable_sats: u64,
+    pub needs_refresh_sats: u64,
+    pub pending_sats: u64,
+    pub total_sats: u64,
+}
+
 // ============================================================================
 // Vtxo
 // ============================================================================
 
 /// Who holds the lock on a [`VtxoState::Locked`] VTXO.
 ///
-/// Mirrors `bark::vtxo::VtxoLockHolder`. Action-based subsystems lock with
-/// `Action`; pre-action subsystems (round, offboard, board, lightning
-/// receive) lock with `Movement`. As upstream converts subsystems to
-/// actions, new locks migrate from `Movement` to `Action` per-subsystem.
-///
+/// New locks belong to actions. Movement holders can still occur in old wallets.
 /// Serde tags match upstream's serialization: `"action"` / `"movement"`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -185,6 +195,7 @@ pub enum VtxoLockHolder {
     Movement { id: u32 },
 }
 
+#[allow(deprecated)] // Persisted movement locks predate action holders.
 impl From<&bark::vtxo::VtxoLockHolder> for VtxoLockHolder {
     fn from(h: &bark::vtxo::VtxoLockHolder) -> Self {
         match h {
@@ -194,6 +205,7 @@ impl From<&bark::vtxo::VtxoLockHolder> for VtxoLockHolder {
     }
 }
 
+#[allow(deprecated)] // Persisted movement locks predate action holders.
 impl From<VtxoLockHolder> for bark::vtxo::VtxoLockHolder {
     fn from(h: VtxoLockHolder) -> Self {
         match h {
@@ -252,6 +264,8 @@ pub struct Vtxo {
     pub amount_sats: u64,
     pub expiry_height: u32,
     pub kind: String,
+    pub user_pubkey: Option<String>,
+    pub htlc_policy: Option<HtlcPolicy>,
     pub state: VtxoState,
     /// Genesis chain length. Compare against `ArkInfo.max_vtxo_exit_depth` to
     /// detect VTXOs nearing the server's OOR-cosign refusal threshold.
@@ -277,6 +291,8 @@ impl From<BarkWalletVtxo> for Vtxo {
             amount_sats: v.vtxo.amount().to_sat(),
             expiry_height: v.vtxo.expiry_height().into(),
             kind: format!("{:?}", v.vtxo.policy_type()),
+            user_pubkey: v.vtxo.user_pubkey().map(|k| k.to_string()),
+            htlc_policy: v.vtxo.policy().as_htlc().map(Into::into),
             state: (&v.state).into(),
             exit_depth: v.exit_depth as u32,
             exit_tx_weight_wu: v.exit_tx_weight.to_wu(),
@@ -351,6 +367,8 @@ impl TryFrom<bark::vtxo::ServerStatusAdoption> for ServerStatusAdoption {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[boltffi::data]
 pub struct LightningInvoice {
+    /// Absolute expiry in Unix seconds.
+    pub expires_at: i64,
     pub invoice: String,
     pub payment_hash: String,
     pub amount_sats: u64,
@@ -482,7 +500,7 @@ impl From<bark::persist::models::SettledLightningReceive> for LightningReceive {
             amount_sats: Some(r.amount.to_sat()),
             state: "settled".to_string(),
             payment_preimage: Some(r.preimage.to_string()),
-            settled_at: Some(r.settled_at.timestamp()),
+            settled_at: Some(r.settled_at.as_second()),
             // The settled persist model doesn't carry the claim destination.
             claim_destination: None,
         }
@@ -631,9 +649,9 @@ impl From<bark::movement::Movement> for Movement {
             input_vtxo_ids: m.input_vtxos.iter().map(|v| v.to_string()).collect(),
             output_vtxo_ids: m.output_vtxos.iter().map(|v| v.to_string()).collect(),
             exited_vtxo_ids: m.exited_vtxos.iter().map(|v| v.to_string()).collect(),
-            created_at: m.time.created_at.to_rfc3339(),
-            updated_at: m.time.updated_at.to_rfc3339(),
-            completed_at: m.time.completed_at.map(|t| t.to_rfc3339()),
+            created_at: m.time.created_at.to_string(),
+            updated_at: m.time.updated_at.to_string(),
+            completed_at: m.time.completed_at.map(|t| t.to_string()),
 
             payment_hash: m.lightning_payment_hash().map(|h| h.to_string()),
             lightning_invoice: m.lightning_invoice().map(|i| i.to_string()),
@@ -880,13 +898,16 @@ impl From<BarkPendingBoard> for PendingBoard {
 // BoardFundingAddress
 // ============================================================================
 
-/// Destination for an externally funded board (e.g. a payjoin receive),
-/// Bark's `BoardFundingAddress`.
-///
-/// Persist it and pass it back unchanged to `board_psbt` once the funding
-/// PSBT is available, including on retries after the sender changes the
-/// transaction. Fund it immediately: the VTXO's lifetime started when it was
-/// made, and once it expires the server can sweep the funding output.
+/// One server cosign session. Both fields are hex encoded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[boltffi::data]
+pub struct BoardCosignSession {
+    pub ephemeral_server_pubkey: String,
+    pub server_pub_nonce: String,
+}
+
+/// Pass the entire record to `board_psbt` promptly. A different funding
+/// transaction requires a fresh session. Never fund before `board_psbt` succeeds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[boltffi::data]
 pub struct BoardFundingAddress {
@@ -894,18 +915,21 @@ pub struct BoardFundingAddress {
     /// Hex public key of the wallet key the board commits to.
     pub user_pubkey: String,
     pub expiry_height: u32,
+    /// Absent only for legacy funding addresses.
+    #[boltffi::default(None)]
+    pub session: Option<BoardCosignSession>,
 }
 
 // Bark's type has private fields and no constructor, only serde, which shares
 // these field names.
-impl From<&bark::BoardFundingAddress> for BoardFundingAddress {
-    fn from(funding: &bark::BoardFundingAddress) -> Self {
+impl From<&bark::BoardFundingSession> for BoardFundingAddress {
+    fn from(funding: &bark::BoardFundingSession) -> Self {
         serde_json::from_value(serde_json::to_value(funding).expect("serializable"))
-            .expect("Bark's BoardFundingAddress fields changed")
+            .expect("Bark's BoardFundingSession fields changed")
     }
 }
 
-impl TryFrom<&BoardFundingAddress> for bark::BoardFundingAddress {
+impl TryFrom<&BoardFundingAddress> for bark::BoardFundingSession {
     type Error = crate::error::BarkError;
 
     fn try_from(funding: &BoardFundingAddress) -> Result<Self, Self::Error> {
@@ -1061,6 +1085,11 @@ pub struct ArkInfo {
     pub required_board_confirmations: u32,
     pub max_user_invoice_cltv_delta: u16,
     pub min_board_amount_sats: u64,
+    pub max_board_amount_sats: Option<u64>,
+    pub max_round_amount_sats: Option<u64>,
+    pub max_round_participation_inputs: Option<u64>,
+    pub max_offboard_inputs: u64,
+    pub tos_link: Option<String>,
     pub ln_receive_anti_dos_required: bool,
     /// The server's fee schedule (board, offboard, refresh, lightning fees).
     pub fee_schedule: FeeSchedule,
@@ -1094,6 +1123,11 @@ impl From<&bark::ark::ArkInfo> for ArkInfo {
             required_board_confirmations: info.required_board_confirmations as u32,
             max_user_invoice_cltv_delta: info.max_user_invoice_cltv_delta.into(),
             min_board_amount_sats: info.min_board_amount.to_sat(),
+            max_board_amount_sats: info.max_board_amount.map(|a| a.to_sat()),
+            max_round_amount_sats: info.max_round_amount.map(|a| a.to_sat()),
+            max_round_participation_inputs: info.max_round_participation_inputs.map(|n| n as u64),
+            max_offboard_inputs: info.max_offboard_inputs as u64,
+            tos_link: info.tos_link.clone(),
             ln_receive_anti_dos_required: info.ln_receive_anti_dos_required,
             fee_schedule: (&info.fees).into(),
             max_vtxo_exit_depth: info.max_vtxo_exit_depth,
@@ -1512,6 +1546,85 @@ impl ExitTransactionStatus {
 
 use bark::persist::models::{StoredRoundState, Unlocked};
 use bark::round::RoundFlowKind as BarkRoundFlowKind;
+
+/// Controls early refresh. Disabled still allows scheduled delegated refreshes.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[boltffi::data]
+pub enum AutoRefreshStrategy {
+    Delegated,
+    SelfSigned,
+    Disabled,
+}
+
+impl From<bark::AutoRefreshStrategy> for AutoRefreshStrategy {
+    fn from(strategy: bark::AutoRefreshStrategy) -> Self {
+        match strategy {
+            bark::AutoRefreshStrategy::Delegated => Self::Delegated,
+            bark::AutoRefreshStrategy::SelfSigned => Self::SelfSigned,
+            bark::AutoRefreshStrategy::Disabled => Self::Disabled,
+        }
+    }
+}
+
+impl From<AutoRefreshStrategy> for bark::AutoRefreshStrategy {
+    fn from(strategy: AutoRefreshStrategy) -> Self {
+        match strategy {
+            AutoRefreshStrategy::Delegated => Self::Delegated,
+            AutoRefreshStrategy::SelfSigned => Self::SelfSigned,
+            AutoRefreshStrategy::Disabled => Self::Disabled,
+        }
+    }
+}
+
+/// Result of joining an interactive refresh round.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[boltffi::data]
+pub enum RoundStatus {
+    Confirmed { funding_txid: String },
+    Unconfirmed { funding_txid: String },
+    Pending,
+    Failed { error: String },
+    Canceled,
+}
+
+impl From<bark::round::RoundStatus> for RoundStatus {
+    fn from(status: bark::round::RoundStatus) -> Self {
+        use bark::round::RoundStatus as R;
+        match status {
+            R::Confirmed { funding_txid } => Self::Confirmed {
+                funding_txid: funding_txid.to_string(),
+            },
+            R::Unconfirmed { funding_txid } => Self::Unconfirmed {
+                funding_txid: funding_txid.to_string(),
+            },
+            R::Pending => Self::Pending,
+            R::Failed { error } => Self::Failed { error },
+            R::Canceled => Self::Canceled,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[boltffi::data]
+pub enum MaintenanceRefresh {
+    SelfSigned { status: RoundStatus },
+    Delegated { round_state_id: u32 },
+}
+
+impl From<bark::refresh::MaintenanceRefresh> for MaintenanceRefresh {
+    fn from(refresh: bark::refresh::MaintenanceRefresh) -> Self {
+        use bark::refresh::MaintenanceRefresh as R;
+        match refresh {
+            R::SelfSigned(status) => Self::SelfSigned {
+                status: status.into(),
+            },
+            R::Delegated(id) => Self::Delegated {
+                round_state_id: id.0,
+            },
+        }
+    }
+}
 
 /// Lifecycle phase of a round participation, mirroring
 /// `bark::round::RoundFlowKind`.
@@ -1964,15 +2077,16 @@ mod tests {
             user_pubkey: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
                 .to_owned(),
             expiry_height: 1234,
+            session: None,
         };
-        let bark_funding = bark::BoardFundingAddress::try_from(&funding).unwrap();
+        let bark_funding = bark::BoardFundingSession::try_from(&funding).unwrap();
         assert_eq!(bark_funding.expiry_height(), 1234.into());
         assert_eq!(BoardFundingAddress::from(&bark_funding), funding);
         let bad = BoardFundingAddress {
             user_pubkey: "zz".to_owned(),
             ..funding
         };
-        assert!(bark::BoardFundingAddress::try_from(&bad).is_err());
+        assert!(bark::BoardFundingSession::try_from(&bad).is_err());
     }
 
     #[test]
@@ -2048,6 +2162,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
+    #[allow(deprecated)] // Persisted movement locks predate action holders.
     fn vtxo_state_conversion_carries_lock_holder() {
         use bark::movement::MovementId;
         use bark::vtxo::{VtxoLockHolder as B, VtxoState as BS};
@@ -2446,7 +2561,7 @@ mod tests {
 
     #[test]
     fn round_state_exposes_delegated_pending_input_vtxo_ids() {
-        use ark::board::BoardBuilder;
+        use ark::board::legacy::BoardBuilder;
         use ark::encode::ProtocolEncoding;
         use bark::persist::models::{RoundStateId, SerdeRoundState, StoredRoundState};
         use bitcoin::secp256k1::Keypair;
@@ -2486,6 +2601,7 @@ mod tests {
             utxo,
             *builder.user_pub_nonce(),
         )
+        .unwrap()
         .server_cosign(&server_key);
         let second = builder.build_vtxo(&cosign, &user_key).unwrap();
         let second_hex = hex::encode(second.serialize());
@@ -2998,6 +3114,8 @@ impl From<ark::Vtxo> for Vtxo {
             amount_sats: v.amount().to_sat(),
             expiry_height: v.expiry_height().into(),
             kind: format!("{:?}", v.policy_type()),
+            user_pubkey: v.user_pubkey().map(|k| k.to_string()),
+            htlc_policy: v.policy().as_htlc().map(Into::into),
             state: VtxoState::Unknown,
             exit_depth: u32::from(v.exit_depth()),
             exit_tx_weight_wu: v.transactions().map(|tx| tx.tx.weight().to_wu()).sum(),

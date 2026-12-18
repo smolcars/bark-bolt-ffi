@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Weak};
 use tokio::sync::RwLock;
 
-use bark::chain::{ChainSource, ChainSourceSpec};
+use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use bark::onchain::bdk_wallet::{self, chain::ChainPosition};
 use bark::onchain::{OnchainWallet as BarkOnchainWallet, OnchainWalletTrait};
 use bark::persist::BarkPersister;
@@ -26,7 +26,7 @@ use crate::Network;
 /// on top of the core inner `bark::Wallet`.
 pub struct OnchainWallet {
     wallet: Arc<RwLock<WalletState>>,
-    chain: Arc<ChainSource>,
+    chain: Arc<CachedChainSource>,
     /// Same server as `chain`, for [`Self::sync`] and [`Self::initial_scan`]; `None` on bitcoind.
     esplora: Option<esplora_client::AsyncClient>,
     /// For [`Self::send`]; neither the bdk wallet nor the trait exposes one.
@@ -121,15 +121,11 @@ impl OnchainWallet {
             }
         } else if let Some(url) = config.esplora_address {
             info!("[ONCHAIN] Using Esplora at {}", url);
-            // The URL normalisation bark's `ChainSource::new` applies.
-            let trimmed = url.trim();
-            let base = if trimmed.contains("://") {
-                trimmed.to_owned()
-            } else {
-                format!("https://{trimmed}")
-            };
+            // Match Bark's ChainSource URL and request timeout for BDK scans.
+            let base = bark::url_with_default_https_scheme(&url);
             esplora = Some(
                 esplora_client::Builder::new(base.strip_suffix('/').unwrap_or(&base))
+                    .timeout(60)
                     .build_async()
                     .context("Failed to create esplora client")?,
             );
@@ -141,11 +137,14 @@ impl OnchainWallet {
             .into());
         };
 
-        let chain = Arc::new(
-            ChainSource::new(chain_spec, network, None)
+        let chain = Arc::new(CachedChainSource::new(
+            ChainSource::new(chain_spec, network)
                 .await
                 .context("Failed to create chain source")?,
-        );
+            config
+                .fallback_fee_rate
+                .map(bitcoin::FeeRate::from_sat_per_kwu),
+        ));
 
         Ok(Self {
             wallet,
@@ -237,7 +236,10 @@ impl OnchainWallet {
             // Only the first submission: an evicted, already-recorded tx must stay rebroadcastable.
             if prepared_confirmed_only && !was_recorded {
                 for input in &transaction.input {
-                    let status = self.chain.tx_status(input.previous_output.txid).await?;
+                    let status = self
+                        .chain
+                        .refresh_tx_status(input.previous_output.txid)
+                        .await?;
                     if !matches!(status, bark_bitcoin_ext::TxStatus::Confirmed(_)) {
                         return Err(BarkError::typed(
                             BarkErrorCode::PreparedInputsUnavailable,
@@ -303,7 +305,7 @@ impl OnchainWallet {
     ) -> Result<types::TransactionStatus, BarkError> {
         Ok(self
             .chain
-            .tx_status(txid.parse().context("invalid transaction id")?)
+            .refresh_tx_status(txid.parse().context("invalid transaction id")?)
             .await?
             .into())
     }

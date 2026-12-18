@@ -1,12 +1,10 @@
+use crate::types::AutoRefreshStrategy;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[boltffi::data]
 pub struct Config {
     pub server_address: String,
-
-    #[boltffi::default(None)]
-    pub server_access_token: Option<String>,
 
     #[boltffi::default(None)]
     pub esplora_address: Option<String>,
@@ -25,6 +23,22 @@ pub struct Config {
 
     #[boltffi::default(None)]
     pub vtxo_refresh_expiry_threshold: Option<u16>,
+
+    /// Blocks reserved for early refresh before the scheduled round.
+    #[boltffi::default(None)]
+    pub vtxo_refresh_schedule_margin: Option<u16>,
+
+    /// Maximum spread of expiries grouped in a scheduled refresh, in blocks.
+    #[boltffi::default(None)]
+    pub vtxo_refresh_participation_delta: Option<u16>,
+
+    /// Blocks a scheduled refresh may run late before it is stale.
+    #[boltffi::default(None)]
+    pub vtxo_refresh_schedule_grace: Option<u16>,
+
+    /// Early refresh policy for maintenance and the daemon. Defaults to self-signed.
+    #[boltffi::default(None)]
+    pub auto_refresh_strategy: Option<AutoRefreshStrategy>,
 
     #[boltffi::default(None)]
     pub vtxo_exit_margin: Option<u16>,
@@ -81,11 +95,6 @@ impl Config {
         let mut ret = bark::Config::network_default(network);
 
         ret.server_address = self.server_address;
-        // upstream deprecated this field; the FFI keeps exposing it until it's removed
-        #[allow(deprecated)]
-        {
-            ret.server_access_token = self.server_access_token;
-        }
         ret.user_agent = self.user_agent;
         ret.esplora_address = self.esplora_address;
         ret.bitcoind_address = self.bitcoind_address;
@@ -96,6 +105,18 @@ impl Config {
 
         if let Some(threshold) = self.vtxo_refresh_expiry_threshold {
             ret.vtxo_refresh_expiry_threshold = threshold.into();
+        }
+        if let Some(value) = self.vtxo_refresh_schedule_margin {
+            ret.vtxo_refresh_schedule_margin = value.into();
+        }
+        if let Some(value) = self.vtxo_refresh_participation_delta {
+            ret.vtxo_refresh_participation_delta = value.into();
+        }
+        if let Some(value) = self.vtxo_refresh_schedule_grace {
+            ret.vtxo_refresh_schedule_grace = value.into();
+        }
+        if let Some(value) = self.auto_refresh_strategy {
+            ret.auto_refresh_strategy = value.into();
         }
         if let Some(margin) = self.vtxo_exit_margin {
             ret.vtxo_exit_margin = margin.into();
@@ -115,7 +136,7 @@ impl Config {
             })?;
         }
         if let Some(secs) = self.daemon_sync_interval_secs {
-            ret.daemon_sync_interval_secs = secs;
+            ret.daemon.sync_interval_secs = secs;
         }
         if let Some(confs) = self.offboard_required_confirmations {
             ret.offboard_required_confirmations = confs.try_into().map_err(|_| {
@@ -123,7 +144,7 @@ impl Config {
             })?;
         }
         if let Some(manual) = self.daemon_manual_sync {
-            ret.daemon_manual_sync = manual;
+            ret.daemon.manual_sync = manual;
         }
         if let Some(retries) = self.lightning_receive_claim_retries {
             ret.lightning_receive_claim_retries = retries;
@@ -155,13 +176,16 @@ mod tests {
     fn minimal() -> Config {
         Config {
             server_address: "http://127.0.0.1:3535".to_owned(),
-            server_access_token: None,
             esplora_address: None,
             bitcoind_address: None,
             bitcoind_cookiefile: None,
             bitcoind_user: None,
             bitcoind_pass: None,
             vtxo_refresh_expiry_threshold: None,
+            vtxo_refresh_schedule_margin: None,
+            vtxo_refresh_participation_delta: None,
+            vtxo_refresh_schedule_grace: None,
+            auto_refresh_strategy: None,
             vtxo_exit_margin: None,
             htlc_recv_claim_delta: None,
             board_lifetime: None,
@@ -180,6 +204,34 @@ mod tests {
     fn unset_gap_limit_keeps_the_upstream_default() {
         let cfg = minimal().into_bark(bitcoin::Network::Regtest).unwrap();
         assert_eq!(cfg.vtxo_key_gap_limit, bark::DEFAULT_VTXO_KEY_GAP_LIMIT);
+    }
+
+    #[test]
+    fn refresh_settings_follow_bark_defaults_and_allow_overrides() {
+        for (network, expected) in [
+            (bitcoin::Network::Bitcoin, 216),
+            (bitcoin::Network::Regtest, 36),
+        ] {
+            let cfg = minimal().into_bark(network).unwrap();
+            assert_eq!(u32::from(cfg.vtxo_refresh_expiry_threshold), expected);
+            assert_eq!(
+                cfg.auto_refresh_strategy,
+                bark::AutoRefreshStrategy::SelfSigned
+            );
+        }
+        let mut config = minimal();
+        config.auto_refresh_strategy = Some(AutoRefreshStrategy::Delegated);
+        config.vtxo_refresh_schedule_margin = Some(14);
+        config.vtxo_refresh_participation_delta = Some(5);
+        config.vtxo_refresh_schedule_grace = Some(8);
+        let cfg = config.into_bark(bitcoin::Network::Regtest).unwrap();
+        assert_eq!(
+            cfg.auto_refresh_strategy,
+            bark::AutoRefreshStrategy::Delegated
+        );
+        assert_eq!(u32::from(cfg.vtxo_refresh_schedule_margin), 14);
+        assert_eq!(u32::from(cfg.vtxo_refresh_participation_delta), 5);
+        assert_eq!(u32::from(cfg.vtxo_refresh_schedule_grace), 8);
     }
 
     #[test]

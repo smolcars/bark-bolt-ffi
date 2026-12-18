@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use bitcoin::{Address, Amount, FeeRate, Psbt, Script, ScriptBuf, Transaction};
 use log::{error, warn};
 
-use bark::chain::ChainSource;
+use bark::chain::CachedChainSource;
 use bark::onchain::{CpfpError, MakeCpfpFees, OnchainWalletTrait};
 
 use crate::error::BarkError;
@@ -209,8 +209,8 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
         ))
     }
 
-    async fn sync(&mut self, _chain: &ChainSource) -> anyhow::Result<()> {
-        // Forwards to the foreign wallet's own `sync`. Bark's `ChainSource`
+    async fn sync(&mut self, _chain: &CachedChainSource) -> anyhow::Result<()> {
+        // Forwards to the foreign wallet's own `sync`. Bark's `CachedChainSource`
         // (esplora/bitcoind) is not used by the foreign implementation — it
         // owns its chain backend — so it is not passed across the FFI.
         self.callbacks.sync().context("sync failed")?;

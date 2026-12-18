@@ -5,7 +5,7 @@ use anyhow::Context;
 use base64::Engine;
 use bip39::Mnemonic;
 use bitcoin::hex::FromHex;
-use chrono::{DateTime, Duration, Local};
+use jiff::{SignedDuration, Timestamp};
 use log::{info, warn};
 
 use ark::lightning::{Invoice, Offer, PaymentHash};
@@ -19,6 +19,12 @@ use crate::config::Config;
 use crate::core::parse_address;
 use crate::error::{BarkError, BarkErrorCode};
 use crate::{types, Network};
+
+pub(crate) enum ExitList {
+    All,
+    Live,
+    Finished,
+}
 
 /// Core Bark wallet logic. No binding-specific behavior — pure async over
 /// `bark::Wallet`. The native adapter adds runtime offload, callbacks and lifetime control.
@@ -328,11 +334,6 @@ impl Wallet {
         Ok(())
     }
 
-    pub async fn maintenance_delegated(&self) -> Result<(), BarkError> {
-        self.inner.maintenance_delegated().await?;
-        Ok(())
-    }
-
     // ------------------------------------------------------------------------
     // Address Generation
     // ------------------------------------------------------------------------
@@ -524,10 +525,9 @@ impl Wallet {
             return Ok(());
         }
 
+        self.check_unlock(&ids, expected_holder.as_ref()).await?;
         match expected_holder {
             Some(expected) => {
-                self.ensure_locked_by(&ids, &expected).await?;
-
                 // Holder-checked, atomic per VTXO (see # Concurrency).
                 self.inner
                     .unlock_vtxos(ids, Some(expected.into()))
@@ -557,14 +557,15 @@ impl Wallet {
         Ok(())
     }
 
-    /// Verify every VTXO is either locked by `expected` or already spendable.
+    /// Never promote a two-user HTLC to a regular spendable VTXO. Its
+    /// anonymous lock is released only by settlement or refund.
     ///
     /// Checks the whole batch before reporting, so the caller sees each
     /// offending VTXO rather than only the first.
-    async fn ensure_locked_by(
+    async fn check_unlock(
         &self,
         ids: &[VtxoId],
-        expected: &types::VtxoLockHolder,
+        expected: Option<&types::VtxoLockHolder>,
     ) -> Result<(), BarkError> {
         let mut mismatches = Vec::new();
 
@@ -575,6 +576,10 @@ impl Wallet {
                 .await
                 .with_context(|| format!("VTXO not found: {}", id))?;
 
+            if vtxo.vtxo.policy().as_htlc().is_some() {
+                return Err("HTLC VTXOs cannot be manually unlocked".into());
+            }
+            let Some(expected) = expected else { continue };
             match types::VtxoState::from(&vtxo.state) {
                 // Unlocking is idempotent, so an already-released VTXO is fine.
                 types::VtxoState::Spendable => {}
@@ -744,6 +749,18 @@ impl Wallet {
         Ok(state.into())
     }
 
+    pub async fn lightning_send_movement_id(
+        &self,
+        payment_hash: String,
+    ) -> Result<Option<u32>, BarkError> {
+        let hash = PaymentHash::from_str(&payment_hash).context("invalid payment hash")?;
+        Ok(self
+            .inner
+            .lightning_send_movement_id(hash)
+            .await?
+            .map(|id| id.0))
+    }
+
     /// Cheap "has this invoice ever been paid?" check, answered from the local
     /// `bark_paid_invoice` fact table without consulting the server.
     pub async fn is_invoice_paid(&self, payment_hash: String) -> Result<bool, BarkError> {
@@ -798,12 +815,14 @@ impl Wallet {
         amount_sats: u64,
         description: Option<String>,
         token: Option<String>,
+        expiry_secs: Option<u32>,
     ) -> Result<types::LightningInvoice, BarkError> {
         self.bolt11_invoice_with(
             amount_sats,
             types::Bolt11InvoiceOptions {
                 description,
                 token,
+                expiry_secs,
                 ..Default::default()
             },
         )
@@ -831,6 +850,7 @@ impl Wallet {
         claim_destination: String,
         description: Option<String>,
         token: Option<String>,
+        expiry_secs: Option<u32>,
     ) -> Result<types::LightningInvoice, BarkError> {
         self.bolt11_invoice_with(
             amount_sats,
@@ -838,7 +858,7 @@ impl Wallet {
                 description,
                 token,
                 claim_destination: Some(claim_destination),
-                ..Default::default()
+                expiry_secs,
             },
         )
         .await
@@ -869,6 +889,7 @@ impl Wallet {
             .build()
             .await?;
         Ok(types::LightningInvoice {
+            expires_at: Invoice::from(invoice.clone()).expires_at().as_second(),
             invoice: invoice.to_string(),
             payment_hash: invoice.payment_hash().to_string(),
             amount_sats,
@@ -1187,6 +1208,7 @@ impl Wallet {
             invoice: uri.lightning().first().map(|invoice| {
                 let invoice = invoice.inner();
                 types::LightningInvoice {
+                    expires_at: Invoice::from(invoice.clone()).expires_at().as_second(),
                     invoice: invoice.to_string(),
                     payment_hash: invoice.payment_hash().to_string(),
                     amount_sats: invoice.amount_milli_satoshis().unwrap_or(0) / 1000,
@@ -1255,18 +1277,23 @@ impl Wallet {
     // Refresh
     // ------------------------------------------------------------------------
 
-    pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> Result<Option<String>, BarkError> {
+    pub async fn refresh_vtxos(
+        &self,
+        vtxo_ids: Vec<String>,
+    ) -> Result<Option<types::RoundStatus>, BarkError> {
         let ids: Result<Vec<_>, _> = vtxo_ids
             .iter()
             .map(|id| id.parse::<VtxoId>().context("invalid vtxo id"))
             .collect();
         let result = self.inner.refresh_vtxos(ids?).await?;
-        Ok(result.map(|s| format!("{:?}", s)))
+        Ok(result.map(Into::into))
     }
 
-    pub async fn maintenance_refresh(&self) -> Result<Option<String>, BarkError> {
+    pub async fn maintenance_refresh(
+        &self,
+    ) -> Result<Option<types::MaintenanceRefresh>, BarkError> {
         let result = self.inner.maintenance_refresh().await?;
-        Ok(result.map(|s| format!("{:?}", s)))
+        Ok(result.map(Into::into))
     }
 
     pub async fn refresh_vtxos_delegated(
@@ -1280,13 +1307,8 @@ impl Wallet {
         Ok(state.map(|s| s.into()))
     }
 
-    /// Schedule a delegated refresh for `scheduled_height` instead of the next
-    /// round. The refresh fee is priced against the VTXO's remaining lifetime
-    /// at that height, and the server's fee table charges less the closer a
-    /// VTXO is to expiry, so scheduling further out never costs more than
-    /// refreshing now. The height is used verbatim: one at or below the current
-    /// tip just prices higher and becomes eligible for the next round, and the
-    /// server rejects a height at or past any input VTXO's expiry.
+    /// Request a delegated refresh at this height. An earlier schedule is
+    /// preserved. Check the returned state for the effective height and inputs.
     pub async fn refresh_vtxos_scheduled(
         &self,
         vtxo_ids: Vec<String>,
@@ -1365,8 +1387,6 @@ impl Wallet {
             // Credentials are write-only across the FFI: upstream keeps the
             // password in a Secret so it stays out of Debug, and handing it
             // back here put it straight into a printable record.
-            #[allow(deprecated)]
-            server_access_token: None,
             esplora_address: cfg.esplora_address.clone(),
             bitcoind_address: cfg.bitcoind_address.clone(),
             bitcoind_cookiefile: cfg
@@ -1376,14 +1396,18 @@ impl Wallet {
             bitcoind_user: cfg.bitcoind_user.clone(),
             bitcoind_pass: None,
             vtxo_refresh_expiry_threshold: Some(cfg.vtxo_refresh_expiry_threshold.into()),
+            vtxo_refresh_schedule_margin: Some(cfg.vtxo_refresh_schedule_margin.into()),
+            vtxo_refresh_participation_delta: Some(cfg.vtxo_refresh_participation_delta.into()),
+            vtxo_refresh_schedule_grace: Some(cfg.vtxo_refresh_schedule_grace.into()),
+            auto_refresh_strategy: Some(cfg.auto_refresh_strategy.into()),
             vtxo_exit_margin: Some(cfg.vtxo_exit_margin.into()),
             htlc_recv_claim_delta: Some(cfg.htlc_recv_claim_delta.into()),
             board_lifetime: Some(cfg.board_lifetime.into()),
             fallback_fee_rate: cfg.fallback_fee_rate.map(|r| r.to_sat_per_kwu()),
             round_tx_required_confirmations: Some(cfg.round_tx_required_confirmations.into()),
-            daemon_sync_interval_secs: Some(cfg.daemon_sync_interval_secs),
+            daemon_sync_interval_secs: Some(cfg.daemon.sync_interval_secs),
             offboard_required_confirmations: Some(cfg.offboard_required_confirmations.into()),
-            daemon_manual_sync: Some(cfg.daemon_manual_sync),
+            daemon_manual_sync: Some(cfg.daemon.manual_sync),
             lightning_receive_claim_retries: Some(cfg.lightning_receive_claim_retries),
             user_agent: cfg.user_agent.clone(),
             vtxo_key_gap_limit: Some(cfg.vtxo_key_gap_limit),
@@ -1409,59 +1433,42 @@ impl Wallet {
     // Boarding (requires onchain wallet)
     // ------------------------------------------------------------------------
 
-    pub async fn board_amount(&self, amount_sats: u64) -> Result<types::PendingBoard, BarkError> {
-        let _operation = super::prepared_onchain::operation_guard(self.inner.onchain()).await;
-        let amount = bitcoin::Amount::from_sat(amount_sats);
-        info!("[BOARD] Boarding {} sats into Ark...", amount_sats);
-
-        let pb = self
-            .inner
-            .board_amount(amount)
-            .await
-            .context("Board failed")?;
-
-        let txid = pb.funding_tx.compute_txid();
-        let vtxo_id = pb.vtxos.first().map(|v| v.to_string()).unwrap_or_default();
-        info!(
-            "[BOARD] Board transaction created: {} (VTXO ID: {})",
-            txid, vtxo_id
-        );
-
-        Ok(pb.into())
+    // BDK can see a new block before the Ark wallet does. Validate funding
+    // locktime and expiry against a fresh tip for every boarding path.
+    fn board_builder(&self, expiry: Option<u32>) -> bark::BoardBuilder<'_> {
+        match expiry {
+            Some(height) => self.inner.board().expiry(height.into()),
+            None => self.inner.board(),
+        }
     }
 
-    pub async fn board_all(&self) -> Result<types::PendingBoard, BarkError> {
+    pub async fn board(
+        &self,
+        amount: types::OnchainSendAmount,
+        expiry: Option<u32>,
+    ) -> Result<types::PendingBoard, BarkError> {
         let _operation = super::prepared_onchain::operation_guard(self.inner.onchain()).await;
-        info!("[BOARD] Boarding ALL funds into Ark...");
-
-        let pb = self.inner.board_all().await.context("Board all failed")?;
-
-        let txid = pb.funding_tx.compute_txid();
-        let vtxo_id = pb.vtxos.first().map(|v| v.to_string()).unwrap_or_default();
-        info!(
-            "[BOARD] Board transaction created: {} (VTXO ID: {}, amount: {} sats)",
-            txid,
-            vtxo_id,
-            pb.amount.to_sat()
-        );
-
-        Ok(pb.into())
+        self.inner.chain().invalidate_caches().await;
+        let builder = self.board_builder(expiry);
+        let board = match amount {
+            types::OnchainSendAmount::Amount { amount_sats } => {
+                builder.amount(bitcoin::Amount::from_sat(amount_sats))
+            }
+            types::OnchainSendAmount::DrainAll => builder.all(),
+        };
+        Ok(board.build().await.context("Board failed")?.into())
     }
 
-    pub async fn board_funding_address(&self) -> Result<types::BoardFundingAddress, BarkError> {
+    pub async fn board_funding_address(
+        &self,
+        expiry: Option<u32>,
+    ) -> Result<types::BoardFundingAddress, BarkError> {
+        self.inner.chain().invalidate_caches().await;
         let funding = self
-            .inner
-            .board()
+            .board_builder(expiry)
             .funding_address()
             .await
             .context("Failed to get board funding address")?;
-
-        info!(
-            "[BOARD] Board funding address: {} (expiry height: {})",
-            funding.address(),
-            funding.expiry_height()
-        );
-
         Ok((&funding).into())
     }
 
@@ -1478,7 +1485,7 @@ impl Wallet {
             "[BOARD] Boarding from funding PSBT (address: {}, expiry height: {})...",
             funding.address, funding.expiry_height
         );
-        let funding = bark::BoardFundingAddress::try_from(&funding)?;
+        let funding = bark::BoardFundingSession::try_from(&funding)?;
 
         let psbt_bytes = BASE64_STANDARD
             .decode(&psbt_base64)
@@ -1487,6 +1494,7 @@ impl Wallet {
         super::prepared_onchain::check_board_inputs(self.inner.onchain(), &psbt.unsigned_tx)
             .await?;
 
+        self.inner.chain().invalidate_caches().await;
         let pb = self
             .inner
             .board_psbt(psbt, &funding)
@@ -1507,6 +1515,7 @@ impl Wallet {
 
     pub async fn sync_pending_boards(&self) -> Result<(), BarkError> {
         info!("[BOARD] Syncing pending boards...");
+        self.inner.chain().invalidate_caches().await;
         self.inner
             .sync_pending_boards()
             .await
@@ -1572,6 +1581,7 @@ impl Wallet {
 
     pub async fn sync_exits(&self) -> Result<(), BarkError> {
         info!("[EXIT] Syncing exits...");
+        self.inner.chain().invalidate_caches().await;
         self.inner.sync_exits().await.context("Sync exits failed")?;
         info!("[EXIT] Exits synced");
         Ok(())
@@ -1781,13 +1791,19 @@ impl Wallet {
     }
 
     /// Stored live and terminal exits, including rows no longer loaded in memory.
-    pub async fn list_all_exits(
+    pub async fn list_exits(
         &self,
+        list: ExitList,
         include_history: bool,
         include_transactions: bool,
     ) -> Result<Vec<types::ExitTransactionStatus>, BarkError> {
         // Row by row: with transactions, bark fails the whole list on one dropped VTXO.
-        let statuses = self.inner.exit_mgr().list_all(false, false).await?;
+        let exits = self.inner.exit_mgr();
+        let statuses = match list {
+            ExitList::All => exits.list_all(false, false).await?,
+            ExitList::Live => exits.list_live(false, false).await?,
+            ExitList::Finished => exits.list_finished(false, false).await?,
+        };
         let mut result = Vec::with_capacity(statuses.len());
         for status in statuses {
             match self
@@ -1844,7 +1860,7 @@ impl Wallet {
         Ok(self
             .inner
             .chain()
-            .tx_status(txid.parse().context("invalid transaction id")?)
+            .refresh_tx_status(txid.parse().context("invalid transaction id")?)
             .await?
             .into())
     }
@@ -2018,8 +2034,8 @@ impl Wallet {
     // Server
     // ------------------------------------------------------------------------
 
-    pub async fn refresh_server(&self) -> Result<(), BarkError> {
-        self.inner.refresh_server().await?;
+    pub async fn reconnect_server(&self) -> Result<(), BarkError> {
+        self.inner.reconnect_server().await?;
         Ok(())
     }
 
@@ -2087,13 +2103,12 @@ impl Wallet {
         &self,
         authorization_expiry: i64,
     ) -> Result<types::MailboxAuthorization, BarkError> {
-        let expiry = DateTime::from_timestamp(authorization_expiry, 0)
-            .context("invalid authorization expiry")?
-            .with_timezone(&Local);
+        let expiry =
+            Timestamp::from_second(authorization_expiry).context("invalid authorization expiry")?;
         let auth = self.inner.mailbox_authorization(expiry);
         Ok(types::MailboxAuthorization {
             mailbox_id: auth.mailbox().to_string(),
-            expiry: auth.expiry().timestamp(),
+            expiry: auth.expiry().as_second(),
             encoded: hex::encode(auth.serialize()),
         })
     }
@@ -2363,9 +2378,9 @@ impl Wallet {
 }
 
 /// Absolute expiry `expiry_secs` from now.
-fn mailbox_auth_expiry(expiry_secs: u32) -> Result<DateTime<Local>, BarkError> {
-    Local::now()
-        .checked_add_signed(Duration::seconds(expiry_secs as i64))
+fn mailbox_auth_expiry(expiry_secs: u32) -> Result<Timestamp, BarkError> {
+    Timestamp::now()
+        .checked_add(SignedDuration::from_secs(i64::from(expiry_secs)))
         .context("mailbox authorization expiry out of range")
         .map_err(BarkError::from)
 }
@@ -2395,13 +2410,16 @@ mod tests {
     fn minimal_config() -> crate::config::Config {
         crate::config::Config {
             server_address: "http://127.0.0.1:3535".to_owned(),
-            server_access_token: None,
             esplora_address: None,
             bitcoind_address: None,
             bitcoind_cookiefile: None,
             bitcoind_user: None,
             bitcoind_pass: None,
             vtxo_refresh_expiry_threshold: None,
+            vtxo_refresh_schedule_margin: None,
+            vtxo_refresh_participation_delta: None,
+            vtxo_refresh_schedule_grace: None,
+            auto_refresh_strategy: None,
             vtxo_exit_margin: None,
             htlc_recv_claim_delta: None,
             board_lifetime: None,
@@ -2423,21 +2441,21 @@ mod tests {
 
     #[test]
     fn mailbox_auth_expiry_counts_from_now() {
-        let assert_offset = |secs: u32, want: Duration| {
-            let offset = mailbox_auth_expiry(secs).unwrap() - Local::now();
-            assert!(offset > want - Duration::seconds(5), "{offset}");
+        let assert_offset = |secs: u32, want: SignedDuration| {
+            let offset = mailbox_auth_expiry(secs).unwrap() - Timestamp::now();
+            assert!(offset > want - SignedDuration::from_secs(5), "{offset}");
             assert!(offset <= want, "{offset}");
         };
 
-        assert_offset(60, Duration::seconds(60));
-        assert_offset(24 * 60 * 60, Duration::hours(24));
+        assert_offset(60, SignedDuration::from_secs(60));
+        assert_offset(24 * 60 * 60, SignedDuration::from_hours(24));
     }
 
     /// `u32::MAX` seconds is ~136 years, which has to resolve rather than
     /// overflow.
     #[test]
     fn mailbox_auth_expiry_accepts_the_longest_expiry() {
-        assert!(mailbox_auth_expiry(u32::MAX).unwrap() > Local::now());
+        assert!(mailbox_auth_expiry(u32::MAX).unwrap() > Timestamp::now());
     }
 
     #[test]
@@ -2535,10 +2553,8 @@ mod tests {
     fn a_config_without_credentials_prints_none_of_them() {
         let mut config = minimal_config();
         config.bitcoind_pass = None;
-        config.server_access_token = None;
         let rendered = format!("{:?}", config);
         assert!(rendered.contains("bitcoind_pass: None"), "{rendered}");
-        assert!(rendered.contains("server_access_token: None"), "{rendered}");
     }
 
     #[test]

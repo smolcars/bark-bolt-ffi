@@ -2,6 +2,17 @@ import Foundation
 import XCTest
 import BarkBoltFFI
 
+// watchmand registers the board asynchronously after confirmation.
+private func syncUntilRegistered(_ wallet: Wallet) async throws {
+    let deadline = ContinuousClock.now + .seconds(30)
+    repeat {
+        try await wallet.sync()
+        if try await wallet.pendingBoards().isEmpty { return }
+        try await Task.sleep(for: .milliseconds(100))
+    } while ContinuousClock.now < deadline
+    XCTFail("Board registration timed out")
+}
+
 final class ContractTests: XCTestCase {
     func testLoggerRetainsThenReleasesForeignCallback() throws {
         weak var released: Logger?
@@ -226,10 +237,18 @@ extension ContractTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let env = ProcessInfo.processInfo.environment
-        let config = Config(serverAddress: "http://127.0.0.1:\(env["ARK_PORT"] ?? "3635")", bitcoindAddress: "http://127.0.0.1:\(env["BITCOIN_PORT"] ?? "19443")", bitcoindUser: "second", bitcoindPass: "ark", vtxoExitMargin: 2)
+        let config = Config(serverAddress: "http://127.0.0.1:\(env["ARK_PORT"] ?? "3635")", bitcoindAddress: "http://127.0.0.1:\(env["BITCOIN_PORT"] ?? "19443")", bitcoindUser: "second", bitcoindPass: "ark", autoRefreshStrategy: .delegated, vtxoExitMargin: 2)
         let mnemonic = try generateMnemonic()
         let onchain = try await OnchainWallet.default(network: .regtest, mnemonic: mnemonic, config: config, datadir: directory.path)
         let wallet = try await Wallet.openWithOnchain(network: .regtest, mnemonicOrSeed: mnemonic, config: config, args: WalletOpenArgs(runDaemon: false, datadir: directory.path, createWithoutServer: true, skipRecovery: true), onchain: onchain)
+        try await wallet.reconnectServer()
+        let settings = try await wallet.config()
+        XCTAssertEqual(settings.autoRefreshStrategy, .delegated)
+        XCTAssertEqual(settings.vtxoRefreshScheduleMargin, 12)
+        let funding = try await wallet.boardFundingAddress()
+        let session = try XCTUnwrap(funding.session)
+        XCTAssertEqual(session.ephemeralServerPubkey.count, 66)
+        XCTAssertEqual(session.serverPubNonce.count, 132)
         let address = try await onchain.nextUnusedAddress()
         let unchanged = try await onchain.nextUnusedAddress()
         XCTAssertEqual(address, unchanged)
@@ -244,7 +263,9 @@ extension ContractTests {
         let board = try await wallet.boardAmount(amountSats: 100000)
         XCTAssertFalse(board.vtxoIds.isEmpty)
         _ = try regtestCommand("generate", "6")
-        try await wallet.sync()
+        try await syncUntilRegistered(wallet)
+        let rounds = try await wallet.syncPendingRounds()
+        XCTAssertEqual(rounds.map(\.status), [.pending])
         let wholeWallet = try await wallet.estimateEmergencyExitFee(vtxoIds: [], feeRateSatPerVb: 1, destination: nil)
         XCTAssertTrue(wholeWallet.excludedVtxos.isEmpty)
         let history = try await wallet.history()
@@ -276,7 +297,7 @@ extension ContractTests {
             let locked = try await recipient.trustAndAdoptServerVtxoStatus(vtxoId: receivedId)
             XCTAssertNil(locked)
             try await recipient.unlockVtxos(vtxoIds: [receivedId], expectedHolder: nil)
-            let scheduledHeight = receivedVtxo.expiryHeight - 10
+            let scheduledHeight = receivedVtxo.expiryHeight - 48
             let scheduledRound = try await recipient.refreshVtxosScheduled(vtxoIds: [receivedId], scheduledHeight: scheduledHeight)
             let round = try XCTUnwrap(scheduledRound)
             XCTAssertFalse(round.ongoing)
@@ -319,9 +340,8 @@ extension ContractTests {
         XCTAssertEqual(auth.expiry, 2000000000)
         XCTAssertEqual(auth.mailboxId, try wallet.mailboxAuthorizationAt(authorizationExpiry: 2000000000).mailboxId)
         XCTAssertThrowsError(try wallet.mailboxAuthorizationAt(authorizationExpiry: Int64.max))
-        let rounds = try await wallet.syncPendingRounds()
-        XCTAssertTrue(rounds.isEmpty)
-        let invoice = try await wallet.bolt11Invoice(amountSats: 2000, description: "Noah parity", token: nil)
+        let invoice = try await wallet.bolt11Invoice(amountSats: 2000, description: "Noah parity", expirySecs: 900)
+        XCTAssertEqual(Double(invoice.expiresAt), Date().timeIntervalSince1970 + 900, accuracy: 10)
         let pending = try await wallet.lightningReceiveState(paymentHash: invoice.paymentHash)
         XCTAssertEqual(pending.invoice, invoice.invoice)
         XCTAssertEqual(pending.amountSats, 2000)
@@ -330,6 +350,7 @@ extension ContractTests {
         try await wallet.cancelLightningReceive(paymentHash: invoice.paymentHash)
         let custom = try await wallet.bolt11InvoiceWith(amountSats: 2000, options: Bolt11InvoiceOptions(description: "Noah expiry", expirySecs: 600))
         XCTAssertEqual(custom.amountSats, 2000)
+        XCTAssertEqual(Double(custom.expiresAt), Date().timeIntervalSince1970 + 600, accuracy: 10)
         try await wallet.cancelLightningReceive(paymentHash: custom.paymentHash)
         do { _ = try await wallet.bolt11InvoiceWith(amountSats: 2000, options: Bolt11InvoiceOptions(expirySecs: 49 * 3600)); XCTFail("Expected the server to cap expiry") } catch is BarkError {}
         let id = try XCTUnwrap(board.vtxoIds.first)
@@ -404,7 +425,7 @@ extension ContractTests {
         XCTAssertEqual(boardStatus, .inMempool)
         try await wallet.discardPreparedBoard(id: boardPreview.id)
         _ = try regtestCommand("generate", "6")
-        try await wallet.sync()
+        try await syncUntilRegistered(wallet)
     }
 }
 
@@ -526,7 +547,7 @@ extension ContractTests {
         checkBalance(board)
         XCTAssertEqual(board.pendingBoardSats, boarded.amountSats)
         _ = try regtestCommand("generate", "6")
-        try await wallet.sync()
+        try await syncUntilRegistered(wallet)
         let funded = try await wallet.balance()
         checkBalance(funded)
         XCTAssertEqual(funded.spendableSats, boarded.amountSats)
@@ -556,9 +577,11 @@ extension ContractTests {
         _ = try await offboard.value
         let vtxos = try await recipient.spendableVtxos()
         let vtxo = try XCTUnwrap(vtxos.first)
+        // Observe expiry at the new tip before sync imports a delegated replacement.
         let tip = try XCTUnwrap(UInt32(regtestCommand("bcli", "getblockcount")))
         _ = try regtestCommand("generate", String(vtxo.expiryHeight - tip + 1))
-        try await recipient.sync()
+        let height = try await recipient.tipHeight()
+        XCTAssertGreaterThan(height, vtxo.expiryHeight)
         let expired = try await recipient.balance()
         checkBalance(expired)
         XCTAssertEqual(expired.needsRefreshSats, 10000)
@@ -569,6 +592,59 @@ extension ContractTests {
 }
 
 extension ContractTests {
+    func testLiveHtlcAndRefreshReports() async throws {
+        guard ProcessInfo.processInfo.environment["BARK_REGTEST"] == "1" else { throw XCTSkip("requires live RegTest") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let env = ProcessInfo.processInfo.environment
+        let config = Config(serverAddress: "http://127.0.0.1:\(env["ARK_PORT"] ?? "3635")", bitcoindAddress: "http://127.0.0.1:\(env["BITCOIN_PORT"] ?? "19443")", bitcoindUser: "second", bitcoindPass: "ark")
+        let mnemonic = try generateMnemonic()
+        let onchain = try await OnchainWallet.default(network: .regtest, mnemonic: mnemonic, config: config, datadir: directory.absoluteString)
+        let wallet = try await Wallet.openWithOnchain(network: .regtest, mnemonicOrSeed: mnemonic, config: config, args: WalletOpenArgs(runDaemon: false, datadir: directory.absoluteString, skipRecovery: true), onchain: onchain)
+        let recipient = try await Wallet.open(network: .regtest, mnemonicOrSeed: generateMnemonic(), config: config, args: WalletOpenArgs(runDaemon: false, datadir: directory.appendingPathComponent("recipient").path, skipRecovery: true))
+        _ = try regtestCommand("send-to", try await onchain.newAddress(), "0.005")
+        _ = try await onchain.sync()
+        _ = try await wallet.boardAmount(amountSats: 200000)
+        _ = try regtestCommand("generate", "6")
+        try await syncUntilRegistered(wallet)
+        XCTAssertTrue(try walletExists(datadir: directory.path))
+        XCTAssertEqual(try readDatadirInfo(datadir: directory.absoluteString)?.fingerprint, wallet.fingerprint())
+        let preimage = generatePreimage()
+        let hash = try paymentHashForPreimage(preimage: preimage)
+        let key = try await recipient.deriveStoreNextKeypair().publicKey
+        let expiry = try await wallet.tipHeight() + 80
+        let package = try await wallet.createHtlc(amountSats: 12000, claimPubkey: key, paymentHash: hash, expiryHeight: expiry)
+        let contract = try decodeVtxo(hexOrBase64: XCTUnwrap(package.first))
+        XCTAssertEqual(contract.htlcPolicy?.paymentHash, hash)
+        XCTAssertEqual(contract.htlcPolicy?.expiryHeight, expiry)
+        let sends = try await wallet.pendingHtlcSends()
+        XCTAssertEqual(sends.first?.phase, .awaitingSettlement)
+        XCTAssertEqual(sends.first?.htlcVtxoIds, [contract.id])
+
+        let events = recipient.refreshManager()
+        defer { events.stop() }
+        let claimed = try await recipient.claimHtlc(encodedVtxos: package, preimage: preimage, expectedAmountSats: 12000)
+        XCTAssertEqual(claimed.first?.amountSats, 12000)
+        let balance = try await recipient.balanceSummary()
+        XCTAssertEqual(balance.spendableSats, 12000)
+        try await wallet.syncPendingHtlcs()
+        let settled = try await wallet.htlcPreimage(paymentHash: hash)
+        XCTAssertEqual(settled, preimage)
+        try await recipient.runRefreshManager()
+        let report = try await recipient.shutdownRefreshManager()
+        XCTAssertTrue(report.failed.isEmpty)
+        let published = try await events.nextReport()
+        XCTAssertEqual(published, report)
+        XCTAssertEqual(recipient.latestRefreshReport(), report)
+        events.stop()
+        let stopped = try await events.nextChange()
+        XCTAssertNil(stopped)
+        try await recipient.syncPendingArkoorReceives()
+        let pending = try await recipient.pendingArkoorReceives()
+        XCTAssertTrue(pending.isEmpty)
+        try await recipient.syncPendingRecovery()
+    }
+
     func testLivePaymentRequestsAndLightningOptions() async throws {
         guard ProcessInfo.processInfo.environment["BARK_REGTEST"] == "1" else { throw XCTSkip("requires live RegTest") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -583,7 +659,7 @@ extension ContractTests {
         _ = try await onchain.sync()
         _ = try await wallet.boardAmount(amountSats: 200000)
         _ = try regtestCommand("generate", "6")
-        try await wallet.sync()
+        try await syncUntilRegistered(wallet)
         let info = try await wallet.debugInfo()
         XCTAssertEqual(info.network, .regtest)
         XCTAssertEqual(info.mailboxId, try wallet.mailboxIdentifier())
@@ -641,7 +717,7 @@ extension ContractTests {
         _ = try await onchain.sync()
         _ = try await wallet.boardAmount(amountSats: 100000)
         _ = try regtestCommand("generate", "6")
-        try await wallet.sync()
+        try await syncUntilRegistered(wallet)
         let recipientSeed = try generateMnemonic()
         let recipientArgs = WalletOpenArgs(runDaemon: false, datadir: directory.appendingPathComponent("recipient").path, skipRecovery: true)
         do {
@@ -672,5 +748,6 @@ extension ContractTests {
         let reopened = try await Wallet.open(network: .regtest, mnemonicOrSeed: recipientSeed, config: config, args: recipientArgs)
         let reopenedBalance = try await reopened.balance()
         XCTAssertEqual(reopenedBalance.spendableSats, 17000)
+        try await reopened.stopDaemonWait()
     }
 }

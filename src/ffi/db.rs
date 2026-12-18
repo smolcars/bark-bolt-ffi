@@ -7,6 +7,80 @@ use log::{info, warn};
 
 use bark::persist::sqlite::{SqliteClient, DEFAULT_DB_FILE};
 
+/// Resolve local file URLs once, before selecting the wallet database,
+/// constructing file locks or opening the onchain cache.
+pub(crate) fn resolve_datadir(datadir: String) -> anyhow::Result<String> {
+    let Some((scheme, rest)) = datadir.split_once(':') else {
+        return Ok(datadir);
+    };
+    if !rest.starts_with('/')
+        || (scheme.len() == 1 && !rest.starts_with("//"))
+        || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    {
+        return Ok(datadir);
+    }
+    if !scheme.eq_ignore_ascii_case("file") {
+        bail!("wallet directories must be local paths or file URLs");
+    }
+    let url = url::Url::parse(&datadir)?;
+    if url.query().is_some() || url.fragment().is_some() {
+        bail!("percent-encode '?' and '#' in wallet file URLs");
+    }
+    let path = url
+        .to_file_path()
+        .map_err(|_| anyhow::anyhow!("wallet file URL must be local"))?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("invalid wallet path"))
+}
+
+#[derive(Clone, Debug)]
+#[boltffi::data]
+pub struct DatadirInfo {
+    pub db_file: String,
+    pub network: crate::Network,
+    pub fingerprint: String,
+}
+
+/// Read the wallet identity without creating the directory or migrating SQLite.
+/// Returns None for absent or uninitialized wallets. Unreadable databases fail.
+#[boltffi::export]
+pub fn read_datadir_info(datadir: String) -> Result<Option<DatadirInfo>, crate::BarkError> {
+    let directory = PathBuf::from(resolve_datadir(datadir)?);
+    for file in [DEFAULT_DB_FILE, "bark.sqlite"] {
+        let path = directory.join(file);
+        if !path
+            .try_exists()
+            .context("cannot inspect wallet directory")?
+        {
+            continue;
+        }
+        let metadata = path.metadata().context("cannot inspect wallet database")?;
+        if !metadata.is_file() {
+            return Err("wallet database path is not a file".into());
+        }
+        if metadata.len() == 0 {
+            return Ok(None);
+        }
+        return Ok(
+            read_identity(&path)?.map(|(network, fingerprint)| DatadirInfo {
+                db_file: path.to_string_lossy().into_owned(),
+                network: network.into(),
+                fingerprint: fingerprint.to_string(),
+            }),
+        );
+    }
+    Ok(None)
+}
+
+#[boltffi::export]
+pub fn wallet_exists(datadir: String) -> Result<bool, crate::BarkError> {
+    Ok(read_datadir_info(datadir)?.is_some())
+}
+
 /// Check identity before opening Bark's migrating connection or creating BDK tables.
 pub(crate) fn validate_existing_wallet(
     datadir: &str,
@@ -19,13 +93,29 @@ pub(crate) fn validate_existing_wallet(
     }
     let network: bitcoin::Network = network.into();
     let seed = crate::core::wallet::seed_from_str(network, mnemonic_or_seed)?;
+    let (stored_network, stored_fingerprint) = read_identity(&path)?
+        .context("existing database does not contain initialized Bark wallet properties")?;
+    if stored_network != network {
+        bail!("existing wallet network does not match requested network");
+    }
+    if stored_fingerprint != seed.fingerprint() {
+        bail!("incorrect mnemonic for existing wallet");
+    }
+    Ok(())
+}
+
+// A plain SQLite read-only connection can still create WAL sidecars.
+// Keep the same no-write preflight for callers inspecting a directory.
+fn read_identity(
+    path: &std::path::Path,
+) -> anyhow::Result<Option<(bitcoin::Network, bitcoin::bip32::Fingerprint)>> {
     let nonempty = |suffix: &str| {
         std::fs::metadata(format!("{}{suffix}", path.display()))
             .map(|m| m.len() > 0)
             .unwrap_or(false)
     };
     let mut header = [0; 20];
-    std::fs::File::open(&path)?
+    std::fs::File::open(path)?
         .read_exact(&mut header)
         .context("existing wallet database is empty or truncated")?;
     let wal_mode = header[18] == 2 || header[19] == 2;
@@ -54,23 +144,21 @@ pub(crate) fn validate_existing_wallet(
         uri,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )?;
-    let (stored_network, stored_fingerprint): (String, String) = connection
-        .query_row(
-            "SELECT network, fingerprint FROM bark_properties WHERE id = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|error| {
+    let (stored_network, stored_fingerprint): (String, String) = match connection.query_row(
+        "SELECT network, fingerprint FROM bark_properties WHERE id = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ) {
+        Ok(row) => row,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+        Err(rusqlite::Error::SqliteFailure(code, Some(message)))
+            if code.extended_code == rusqlite::ffi::SQLITE_ERROR
+                && message == "no such table: bark_properties" =>
+        {
+            return Ok(None)
+        }
+        Err(error) => {
             let context = match &error {
-                rusqlite::Error::QueryReturnedNoRows => {
-                    "existing database does not contain initialized Bark wallet properties"
-                }
-                rusqlite::Error::SqliteFailure(code, Some(message))
-                    if code.extended_code == rusqlite::ffi::SQLITE_ERROR
-                        && message == "no such table: bark_properties" =>
-                {
-                    "existing database does not contain initialized Bark wallet properties"
-                }
                 rusqlite::Error::SqliteFailure(code, _)
                     if code.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
                         || code.extended_code == rusqlite::ffi::SQLITE_READONLY_RECOVERY =>
@@ -79,15 +167,10 @@ pub(crate) fn validate_existing_wallet(
                 }
                 _ => "failed to read existing Bark wallet properties",
             };
-            anyhow::Error::new(error).context(context)
-        })?;
-    if stored_network.parse::<bitcoin::Network>()? != network {
-        bail!("existing wallet network does not match requested network");
-    }
-    if stored_fingerprint.parse::<bitcoin::bip32::Fingerprint>()? != seed.fingerprint() {
-        bail!("incorrect mnemonic for existing wallet");
-    }
-    Ok(())
+            return Err(anyhow::Error::new(error).context(context));
+        }
+    };
+    Ok(Some((stored_network.parse()?, stored_fingerprint.parse()?)))
 }
 
 /// Open a SQLite database connection.
@@ -157,6 +240,28 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn inspection_and_file_urls_share_the_existing_wallet_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("space ?#%");
+        let url = url::Url::from_directory_path(&path).unwrap().to_string();
+        assert!(!super::wallet_exists(url.clone()).unwrap());
+        assert!(!path.exists());
+        std::fs::create_dir(&path).unwrap();
+        let db = path.join("db.sqlite");
+        std::fs::copy("tests/fixtures/noah-v2-schema42.sqlite", &db).unwrap();
+        let before = contents(&path);
+        let info = super::read_datadir_info(url.clone()).unwrap().unwrap();
+        assert_eq!(info.db_file, db.to_str().unwrap());
+        assert!(matches!(info.network, Network::Regtest));
+        assert!(super::wallet_exists(path.to_str().unwrap().into()).unwrap());
+        assert_eq!(before, contents(&path));
+        assert!(super::wallet_exists(format!("{url}?wrong")).is_err());
+        assert!(super::wallet_exists("content://wallet".into()).is_err());
+        std::fs::write(&db, [0xff; 100]).unwrap();
+        assert!(super::wallet_exists(url).is_err());
     }
 
     #[test]

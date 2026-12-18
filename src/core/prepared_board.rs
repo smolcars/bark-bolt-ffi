@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use anyhow::Context;
+use bitcoin::secp256k1::PublicKey;
 use bitcoin::Amount;
+use server_rpc::{protos, ServerConnection, TryFromBytes, MAX_NB_BOARD_FUNDING_INPUTS};
 
 use super::prepared_onchain::WalletState;
 use super::wallet::Wallet;
@@ -11,16 +13,40 @@ use crate::types::{self, BroadcastOutcome};
 #[derive(Clone)]
 pub(super) struct BoardPreparation {
     owner: PathBuf,
-    keypair: bitcoin::key::Keypair,
+    user_pubkey: PublicKey,
     key_index: u32,
-    expiry_height: u32,
+    exit_delta: bark_bitcoin_ext::BlockDelta,
     scan_start: u32,
     gross: Amount,
     ark_fee: Amount,
-    funding_script: bitcoin::ScriptBuf,
-    submitted: Option<Vec<String>>,
-    /// Bark failed after it may have stored the board; resubmitting could board twice.
-    uncertain: bool,
+    submission: BoardSubmission,
+}
+
+#[derive(Clone)]
+enum BoardSubmission {
+    Ready(Box<bark::BoardFundingSession>),
+    /// An attempted cosign consumes its session even if the server refuses it.
+    Rejected,
+    /// Bark may have stored the board. Resubmitting could board twice.
+    Uncertain,
+    Submitted(Vec<String>),
+}
+
+async fn set_submission(
+    onchain: &tokio::sync::RwLock<dyn bark::onchain::OnchainWalletTrait>,
+    id: &str,
+    submission: BoardSubmission,
+) {
+    let mut guard = onchain.write().await;
+    let state = (&mut *guard as &mut dyn std::any::Any)
+        .downcast_mut::<WalletState>()
+        .expect("checked BDK wallet");
+    let board = state
+        .prepared
+        .get_mut(id)
+        .and_then(|entry| entry.board.as_mut())
+        .expect("operation gate protects board");
+    board.submission = submission;
 }
 
 fn unsupported() -> BarkError {
@@ -51,12 +77,82 @@ fn board_fee(info: &ark::ArkInfo, gross: Amount) -> Result<Amount, BarkError> {
         .board
         .calculate(gross)
         .context("board fee overflow")?;
-    ark::fees::validate_and_subtract_fee(gross, fee)
-        .map_err(|error| BarkError::typed(BarkErrorCode::Dust, format!("{error:#}")))?;
+    let net =
+        ark::fees::validate_and_subtract_fee_min_dust(gross, fee, bark_bitcoin_ext::P2TR_DUST)
+            .map_err(|error| BarkError::typed(BarkErrorCode::Dust, format!("{error:#}")))?;
+    if net < info.min_board_amount {
+        return Err(BarkError::typed(
+            BarkErrorCode::BelowMinimumBoardAmount,
+            "board VTXO after fees is below the server minimum",
+        ));
+    }
+    if [info.max_board_amount, info.max_vtxo_amount]
+        .into_iter()
+        .flatten()
+        .any(|max| net > max)
+    {
+        return Err(BarkError::typed(
+            BarkErrorCode::InvalidAmount,
+            "board VTXO exceeds the server maximum",
+        ));
+    }
     Ok(fee)
 }
 
 impl Wallet {
+    // Bark's funding_address() persists a new key. A preview must leave the
+    // wallet unchanged, so open only the server session with the peeked key.
+    // Bark validates the PSBT and cosigns it at submission.
+    async fn prepare_board_session(
+        &self,
+        info: &ark::ArkInfo,
+        user_pubkey: PublicKey,
+        expiry_height: u32,
+    ) -> Result<bark::BoardFundingSession, BarkError> {
+        let config = self.inner.config();
+        let mut builder = ServerConnection::builder()
+            .address(bark::url_with_default_https_scheme(&config.server_address))
+            .network(info.network);
+        if let Some(agent) = &config.user_agent {
+            builder = builder.user_agent(agent);
+        }
+        let mut server = builder
+            .connect()
+            .await
+            .context("connecting to board service")?;
+        let remote = server.ark_info().await;
+        if remote.server_pubkey != info.server_pubkey
+            || remote.mailbox_pubkey != info.mailbox_pubkey
+        {
+            return Err("board service keys differ from the wallet's pinned server keys".into());
+        }
+        let response = server
+            .board_client
+            .start_cosign_session(protos::Empty {})
+            .await
+            .context("starting board cosign session")?
+            .into_inner();
+        let ephemeral = PublicKey::from_bytes(&response.ephemeral_server_pubkey)
+            .context("invalid board cosign key")?;
+        let script = ark::board::funding_script_pubkey(
+            user_pubkey,
+            info.server_pubkey,
+            ephemeral,
+            expiry_height.into(),
+        );
+        let address = bitcoin::Address::from_script(&script, info.network)
+            .context("invalid board funding script")?;
+        bark::BoardFundingSession::try_from(&types::BoardFundingAddress {
+            address: address.to_string(),
+            user_pubkey: user_pubkey.to_string(),
+            expiry_height,
+            session: Some(types::BoardCosignSession {
+                ephemeral_server_pubkey: ephemeral.to_string(),
+                server_pub_nonce: hex::encode(response.ephemeral_server_pub_nonce),
+            }),
+        })
+    }
+
     pub async fn prepare_board(
         &self,
         amount: types::OnchainSendAmount,
@@ -108,19 +204,14 @@ impl Wallet {
             )
             .into());
         }
+        self.inner.chain().invalidate_caches().await;
         let expiry = u32::from(self.inner.chain().tip().await?)
             .checked_add(u32::from(lifetime))
             .context("board expiry overflow")?;
-        let builder = ark::board::BoardBuilder::new(
-            keypair.public_key(),
-            expiry.into(),
-            info.server_pubkey,
-            info.vtxo_exit_delta,
-        )
-        .context("invalid board parameters")?;
-        let funding_script = builder.funding_script_pubkey();
-        let address = bitcoin::Address::from_script(&funding_script, properties.network)
-            .context("invalid board funding script")?;
+        let funding = self
+            .prepare_board_session(&info, keypair.public_key(), expiry)
+            .await?;
+        let address = funding.address().clone();
         let mut guard = onchain.write().await;
         let state = (&mut *guard as &mut dyn std::any::Any)
             .downcast_mut::<WalletState>()
@@ -135,11 +226,10 @@ impl Wallet {
             .await?;
         // Failures after coin selection must release their process-local locks too.
         let checked = (|| {
-            // Pinned server-rpc::MAX_NB_BOARD_FUNDING_INPUTS; Bark checks it again at submit.
-            if prepared.inputs.len() > 100 {
+            if prepared.inputs.len() > MAX_NB_BOARD_FUNDING_INPUTS {
                 return Err(BarkError::typed(
                     BarkErrorCode::TooManyInputs,
-                    "board funding exceeds the server's 100-input limit",
+                    format!("board funding exceeds the server's {MAX_NB_BOARD_FUNDING_INPUTS}-input limit"),
                 ));
             }
             let gross = Amount::from_sat(prepared.amount_sats);
@@ -165,14 +255,12 @@ impl Wallet {
             .board = Some(BoardPreparation {
             owner,
             scan_start,
-            keypair,
+            user_pubkey: keypair.public_key(),
             key_index,
-            expiry_height: expiry,
+            exit_delta: info.vtxo_exit_delta,
             gross,
             ark_fee,
-            funding_script,
-            submitted: None,
-            uncertain: false,
+            submission: BoardSubmission::Ready(Box::new(funding)),
         });
         Ok(types::PreparedBoard {
             id: prepared.id,
@@ -211,13 +299,19 @@ impl Wallet {
                     )
                 })?
                 .clone();
-            if board.uncertain {
+            if matches!(board.submission, BoardSubmission::Rejected) {
+                return Err(BarkError::typed(
+                    BarkErrorCode::PreparedBoardChanged,
+                    "board cosign session consumed; discard and prepare again",
+                ));
+            }
+            if matches!(board.submission, BoardSubmission::Uncertain) {
                 return Err(unavailable(
                     "an earlier submit may have recorded this board; sync, check pending boards \
                      and history, then discard",
                 ));
             }
-            if board.submitted.is_none() {
+            if matches!(board.submission, BoardSubmission::Ready(_)) {
                 let available: std::collections::HashSet<_> = state
                     .wallet
                     .list_unspent()
@@ -240,6 +334,8 @@ impl Wallet {
                 entry.confirmed_only,
             )
         };
+        // Never decide to fund a board using cached tip or spentness data.
+        self.inner.chain().invalidate_caches().await;
         // Check the chain as well as the local graph: another wallet can spend an
         // input while this wallet is idle. Scan only since its last synced tip.
         #[allow(deprecated)]
@@ -268,7 +364,7 @@ impl Wallet {
         if matches!(
             self.inner
                 .chain()
-                .tx_status(transaction.compute_txid())
+                .refresh_tx_status(transaction.compute_txid())
                 .await?,
             bark_bitcoin_ext::TxStatus::NotFound
         ) {
@@ -276,7 +372,7 @@ impl Wallet {
                 let status = self
                     .inner
                     .chain()
-                    .tx_status(input.previous_output.txid)
+                    .refresh_tx_status(input.previous_output.txid)
                     .await?;
                 match status {
                     bark_bitcoin_ext::TxStatus::NotFound => {
@@ -285,7 +381,7 @@ impl Wallet {
                         ))
                     }
                     _ if confirmed_only
-                        && board.submitted.is_none()
+                        && matches!(board.submission, BoardSubmission::Ready(_))
                         && !matches!(status, bark_bitcoin_ext::TxStatus::Confirmed(_)) =>
                     {
                         return Err(unavailable("prepared board parent is no longer confirmed"))
@@ -305,98 +401,70 @@ impl Wallet {
                 }
             }
         }
-        let vtxo_ids = if let Some(ids) = board.submitted {
-            ids
-        } else {
-            let info = self.inner.require_ark_info().await?;
-            // Invalid parameters can only mean the server's changed since preparation.
-            let builder = ark::board::BoardBuilder::new(
-                board.keypair.public_key(),
-                board.expiry_height.into(),
-                info.server_pubkey,
-                info.vtxo_exit_delta,
-            )
-            .ok();
-            if board_fee(&info, board.gross)? != board.ark_fee
-                || builder.map(|b| b.funding_script_pubkey()).as_ref()
-                    != Some(&board.funding_script)
-                || board
-                    .expiry_height
-                    .saturating_sub(self.inner.chain().tip().await?.into())
-                    <= min_board_lifetime(self.inner.config(), &info)
-            {
-                return Err(BarkError::typed(
-                    BarkErrorCode::PreparedBoardChanged,
-                    "board parameters changed or proposal expired; discard and prepare again",
-                ));
+        let vtxo_ids = match board.submission {
+            BoardSubmission::Submitted(ids) => ids,
+            BoardSubmission::Rejected | BoardSubmission::Uncertain => {
+                unreachable!("checked under operation gate")
             }
-            // A key can have been revealed by another operation after preparation.
-            if self.inner.peek_keypair(board.key_index).await.is_err() {
-                let (stored, index) = self.inner.derive_store_next_keypair().await?;
-                if index != board.key_index || stored.public_key() != board.keypair.public_key() {
+            BoardSubmission::Ready(funding) => {
+                let info = self.inner.require_ark_info().await?;
+                if board_fee(&info, board.gross)? != board.ark_fee
+                    || info.vtxo_exit_delta != board.exit_delta
+                    || funding
+                        .expiry_height()
+                        .to_u32()
+                        .saturating_sub(self.inner.chain().tip().await?.into())
+                        <= min_board_lifetime(self.inner.config(), &info)
+                {
                     return Err(BarkError::typed(
                         BarkErrorCode::PreparedBoardChanged,
-                        "board key changed; prepare again",
+                        "board parameters changed or proposal expired; discard and prepare again",
                     ));
                 }
-            }
-            // Bark checks the key is stored and the script matches, so this follows the key check.
-            let funding = bark::BoardFundingAddress::try_from(&types::BoardFundingAddress {
-                address: bitcoin::Address::from_script(
-                    &board.funding_script,
-                    self.inner.network().await?,
-                )
-                .context("invalid board funding script")?
-                .to_string(),
-                user_pubkey: board.keypair.public_key().to_string(),
-                expiry_height: board.expiry_height,
-            })?;
-            // Keep transient locks while Bark cosigns and checkpoints. Its best-effort
-            // BDK register may refuse these locks; commit the same tx before releasing them.
-            let pending = match self.inner.board_psbt(psbt, &funding).await {
-                Ok(pending) => pending,
-                Err(error) => {
-                    let reason = format!("{error:#}");
-                    // Bark writes the BOARD movement before its checkpoint, so an error can
-                    // follow a partial record. A failed lookup counts as recorded.
-                    let recorded = self
-                        .board_recorded(transaction.compute_txid())
-                        .await
-                        .unwrap_or(true);
-                    if !recorded {
+                // A key can have been revealed by another operation after preparation.
+                if self.inner.peek_keypair(board.key_index).await.is_err() {
+                    let (stored, index) = self.inner.derive_store_next_keypair().await?;
+                    if index != board.key_index || stored.public_key() != board.user_pubkey {
+                        return Err(BarkError::typed(
+                            BarkErrorCode::PreparedBoardChanged,
+                            "board key changed; prepare again",
+                        ));
+                    }
+                }
+                // Mark the one-shot session consumed before the first await that
+                // could request a cosign. Cancellation must not allow a retry.
+                set_submission(&onchain, &id, BoardSubmission::Uncertain).await;
+                // Keep transient locks while Bark cosigns and checkpoints. Its best-effort
+                // BDK register may refuse these locks; commit the same tx before releasing them.
+                let pending = match self.inner.board_psbt(psbt, &funding).await {
+                    Ok(pending) => pending,
+                    Err(error) => {
+                        let reason = format!("{error:#}");
+                        // Bark writes the BOARD movement before its checkpoint, so an error can
+                        // follow a partial record. A failed lookup counts as recorded.
+                        let recorded = self
+                            .board_recorded(transaction.compute_txid())
+                            .await
+                            .unwrap_or(true);
+                        if !recorded {
+                            set_submission(&onchain, &id, BoardSubmission::Rejected).await;
+                            return Ok(types::BoardResult {
+                                txid,
+                                broadcast: BroadcastOutcome::NotAttempted { reason },
+                                vtxo_ids: Vec::new(),
+                            });
+                        }
                         return Ok(types::BoardResult {
                             txid,
-                            broadcast: BroadcastOutcome::NotAttempted { reason },
+                            broadcast: BroadcastOutcome::Uncertain { reason },
                             vtxo_ids: Vec::new(),
                         });
                     }
-                    let mut guard = onchain.write().await;
-                    let state = (&mut *guard as &mut dyn std::any::Any)
-                        .downcast_mut::<WalletState>()
-                        .ok_or_else(unsupported)?;
-                    let entry = state
-                        .prepared
-                        .get_mut(&id)
-                        .expect("operation gate protects board");
-                    entry.board.as_mut().expect("board preparation").uncertain = true;
-                    return Ok(types::BoardResult {
-                        txid,
-                        broadcast: BroadcastOutcome::Uncertain { reason },
-                        vtxo_ids: Vec::new(),
-                    });
-                }
-            };
-            let ids: Vec<_> = pending.vtxos.iter().map(ToString::to_string).collect();
-            let mut guard = onchain.write().await;
-            let state = (&mut *guard as &mut dyn std::any::Any)
-                .downcast_mut::<WalletState>()
-                .ok_or_else(unsupported)?;
-            let entry = state
-                .prepared
-                .get_mut(&id)
-                .expect("operation gate protects board");
-            entry.board.as_mut().expect("board preparation").submitted = Some(ids.clone());
-            ids
+                };
+                let ids: Vec<_> = pending.vtxos.iter().map(ToString::to_string).collect();
+                set_submission(&onchain, &id, BoardSubmission::Submitted(ids.clone())).await;
+                ids
+            }
         };
         if !cache_recorded {
             let mut guard = onchain.write().await;
@@ -476,7 +544,7 @@ impl Wallet {
             && entry
                 .board
                 .as_ref()
-                .is_some_and(|board| board.submitted.is_some())
+                .is_some_and(|board| matches!(board.submission, BoardSubmission::Submitted(_)))
         {
             return Err(BarkError::typed(
                 BarkErrorCode::Persistence,
