@@ -530,19 +530,25 @@ needs an ephemeral key from a short-lived server session. A preview can
 therefore use a session even if coin selection fails. The server signs at
 submission, when the SDK returns the resulting VTXO IDs.
 
-`submitPreparedBoard(id)` validates inputs/board parameters and submits the exact
-PSBT through Bark's normal cosigning and durable board action. Its `BoardResult`
-contains the txid, VTXO IDs and a broadcast outcome. `accepted` means
-the funding transaction was already visible or the backend accepted it.
-`failed(reason)` reports a rejected broadcast or a funding cache write
-failure. Check the transaction status before acting on either failure.
-`notAttempted(reason)` means setup failed before Bark's initial broadcast.
-For `uncertain(reason)`, sync and inspect pending boards and history.
+`submitPreparedBoard(id)` validates the inputs and board parameters, then
+submits the exact PSBT through Bark's durable board action. Its `BoardResult`
+contains the txid, VTXO IDs and a broadcast outcome.
 
-Retrying a submitted ID never creates a second movement. If funding is
-missing, the retry runs Bark's pending board sync, which can also advance
-other boards. Missing funding returns `preparedBoardChanged` once the tip
-plus `vtxoExitMargin` reaches expiry or the board is no longer pending.
+- `accepted` means the chain source saw the funding transaction in the
+  mempool or a block.
+- `failed(reason)` means funding was still absent when checked or the local
+  funding cache write failed. You can see this outcome without a backend
+  rejection if another sync is handling the same board and Bark skips the
+  attempt. Check `transactionStatus(txid)` before retrying.
+- `notAttempted(reason)` means setup failed before Bark's initial broadcast.
+- For `uncertain(reason)`, sync and inspect pending boards and history.
+
+Retrying a submitted ID never creates a second movement. The SDK checks
+inputs first. A competing spend or missing parent can cause
+`preparedInputsUnavailable` before the deadline check. If funding is absent,
+the SDK returns `preparedBoardChanged` once the tip plus `vtxoExitMargin`
+reaches expiry or the board is no longer pending. Otherwise, a retry for
+missing funding runs Bark's pending board sync, which can advance other boards.
 A rollback cannot revive a failed board. Sync to let Bark finish the failed
 board, then discard its ID to release any remaining unspent inputs.
 
@@ -556,17 +562,17 @@ BDK `boardPsbt` submissions that overlap a pending board are also refused with
 prepared ID while it is alive); discard cannot replace a durable board. The
 external-PSBT replacement workflow requires a separate reservation-aware API.
 `discardPreparedBoard(id)` releases unsubmitted or failed reservations.
-For recorded funding it forgets the ID and leaves Bark's durable board intact. Other handles for the
-same onchain database share reservations. Preparation requires a BDK onchain
-wallet; callback wallets return `unsupportedOperation`. A wallet created offline
-must sync once to pin both server identity keys before preparation; preparation
-otherwise returns `unsupportedOperation` without writing those keys.
+For recorded funding it forgets the ID and leaves Bark's durable board intact.
+Other handles for the same onchain database share reservations.
+Preparation requires a BDK onchain wallet. Callback wallets return
+`unsupportedOperation`. A wallet created offline must sync once to pin both
+server identity keys before preparation. Otherwise preparation returns
+`unsupportedOperation` without writing those keys.
 
-Additional typed errors: `belowMinimumBoardAmount`, `tooManyInputs`, and
-`preparedBoardChanged` (expired or changed parameters). An input spent elsewhere
-is rejected with `preparedInputsUnavailable`. Discard and prepare again after
-an input or parameter change. IDs remain process-local, including across app
-restarts; this API does not provide durable client operation keys.
+Preparation can also return `belowMinimumBoardAmount` or `tooManyInputs`.
+If inputs or parameters change before submission, discard the proposal
+and prepare again. Prepared IDs expire on process restart. Use
+`pendingBoards()` and history to find previously submitted boards.
 
 `Wallet.transactionStatus(txid)` and BDK `OnchainWallet.transactionStatus(txid)`
 query the configured chain source without wallet sync. They return `notFound`,
