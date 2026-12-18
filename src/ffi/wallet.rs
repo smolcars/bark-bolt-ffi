@@ -1722,9 +1722,9 @@ impl Wallet {
     /// Estimate the onchain cost of unilaterally (emergency) exiting VTXOs.
     /// Mirrors bark-rest `GET /exits/fee`.
     ///
-    /// Pass an empty `vtxo_ids` to price exiting the whole wallet (every
-    /// spendable VTXO). `fee_rate_sat_per_vb` applies to both legs; omit it to
-    /// use the chain's fast rate for the broadcast leg and regular rate for
+    /// An empty `vtxo_ids` prices all eligible unspent VTXOs, including locked
+    /// ones. `fee_rate_sat_per_vb` applies to both legs. Omit it to use
+    /// the chain's fast rate for the broadcast leg and regular rate for
     /// the claim leg. `destination` only affects the claim transaction's weight.
     ///
     /// Pure weight arithmetic; `fee_margin` scales broadcast fees (default 1.2).

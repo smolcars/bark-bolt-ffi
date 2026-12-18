@@ -106,6 +106,28 @@ fn board_fee(info: &ark::ArkInfo, gross: Amount) -> Result<Amount, BarkError> {
     Ok(fee)
 }
 
+fn check_board_service(info: &ark::ArkInfo, remote: &ark::ArkInfo) -> Result<(), BarkError> {
+    if remote.server_pubkey != info.server_pubkey || remote.mailbox_pubkey != info.mailbox_pubkey {
+        return Err("board service keys differ from the wallet's pinned server keys".into());
+    }
+    // The server pins its policy when issuing the nonce. Do not preview
+    // using a stale quote or request a session we already know cannot match.
+    if remote.fees.board != info.fees.board
+        || remote.min_board_amount != info.min_board_amount
+        || remote.max_board_amount != info.max_board_amount
+        || remote.max_vtxo_amount != info.max_vtxo_amount
+        || remote.vtxo_lifetime != info.vtxo_lifetime
+        || remote.vtxo_exit_delta != info.vtxo_exit_delta
+        || remote.required_board_confirmations != info.required_board_confirmations
+    {
+        return Err(BarkError::typed(
+            BarkErrorCode::PreparedBoardChanged,
+            "board terms changed; reconnect to the server and prepare again",
+        ));
+    }
+    Ok(())
+}
+
 impl Wallet {
     // Bark's funding_address() persists a new key. A preview must leave the
     // wallet unchanged, so open only the server session with the peeked key.
@@ -128,11 +150,7 @@ impl Wallet {
             .await
             .context("connecting to board service")?;
         let remote = server.ark_info().await;
-        if remote.server_pubkey != info.server_pubkey
-            || remote.mailbox_pubkey != info.mailbox_pubkey
-        {
-            return Err("board service keys differ from the wallet's pinned server keys".into());
-        }
+        check_board_service(info, &remote)?;
         let response = server
             .board_client
             .start_cosign_session(protos::Empty {})
@@ -595,5 +613,39 @@ impl Wallet {
         }
         state.prepared.remove(&id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_board_session_rejects_stale_terms_before_requesting_a_nonce() {
+        if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+            return;
+        }
+        crate::ffi::runtime::TOKIO_RT.block_on(async {
+            let server = ServerConnection::builder()
+                .address(crate::ffi::regtest_url("ARK_PORT", "3635"))
+                .network(bitcoin::Network::Regtest)
+                .connect()
+                .await
+                .unwrap();
+            let remote = server.ark_info().await;
+            check_board_service(&remote, &remote).unwrap();
+            let mut stale = remote.clone();
+            stale.fees.board.base_fee += Amount::ONE_SAT;
+            assert_eq!(
+                check_board_service(&stale, &remote).unwrap_err().code,
+                BarkErrorCode::PreparedBoardChanged
+            );
+            let mut stale = remote.clone();
+            stale.min_board_amount += Amount::ONE_SAT;
+            assert_eq!(
+                check_board_service(&stale, &remote).unwrap_err().code,
+                BarkErrorCode::PreparedBoardChanged
+            );
+        });
     }
 }

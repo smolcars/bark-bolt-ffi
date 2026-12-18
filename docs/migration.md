@@ -524,8 +524,11 @@ funding output**, so the Ark balance receives `netSats = grossSats - arkFeeSats`
 `onchainFeeSats` is paid in addition for a fixed amount, or deducted from the
 eligible onchain balance for `DrainAll`. The fee and `vsize` come from the signed
 funding transaction, including every selected input. No key, movement, checkpoint
-or transaction is stored during preparation. Preparation opens a short-lived server session. The server signs only
-at submission. The optional resulting VTXO IDs are therefore returned at submission.
+or transaction is stored during preparation. If the server advertises new
+board terms, call `reconnectServer()` and prepare again. The funding script
+needs an ephemeral key from a short-lived server session. A preview can
+therefore use a session even if coin selection fails. The server signs at
+submission, when the SDK returns the resulting VTXO IDs.
 
 `submitPreparedBoard(id)` validates inputs/board parameters and submits the exact
 PSBT through Bark's normal cosigning and durable board action. Its `BoardResult`

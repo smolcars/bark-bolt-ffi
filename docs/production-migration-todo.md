@@ -203,18 +203,32 @@ different claims. Record them separately; do not mark one from evidence of anoth
   live invoices and host calls in Rust, Swift and Kotlin. Update Cargo,
   API parity, the guide and release notes before rebuilding.
 
+- In `src/ffi/mailbox.rs`, interrupt watcher setup on wallet close and
+  guard the worker's first poll. Let an already running flush finish.
+  Test dropping a wallet during a stalled Esplora tip fetch, then rerun
+  live scheduler and daemon handoff coverage. Correct whole-wallet exit
+  eligibility in `src/ffi/wallet.rs`.
+- In `src/core/prepared_board.rs`, compare the wallet's cached board terms
+  with the fresh connection before requesting a session. Verify pricing
+  and limits against live Ark info with a simulated stale local copy. Keep
+  selection on the actual script, which requires the server's ephemeral key.
+  Repeat local SDK builds, API parity, live and host contracts after these
+  changes.
+
 **Implementation and local results**
 
 The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
 lists the breaking calls, new APIs, refresh defaults and safe board workflow.
 The [validation record](validation/bark-093-2026-12-18.md) includes commands,
-transaction IDs and remaining limits. All 134 Rust tests with RegTest enabled,
+transaction IDs and remaining limits. All 137 Rust tests with RegTest enabled,
 20 Swift contracts and 19 JVM contracts passed. Both arm64 example apps built.
 All 19 tests also passed with the packaged JAR. The upgrade retained the
 fingerprint, transaction ID, single movement and 99,670 spendable sats.
 Review follow-up verified the inclusive funding deadline, successful
 recovery before expiry, refresh in both manual daemon start orders, fee
-selection, offline invoice decoding and unfinished PSBT rejection.
+selection, offline invoice decoding and unfinished PSBT rejection. Dropping
+a wallet now interrupts a stalled tip fetch. A pre-canceled worker produced
+no flush. Stale board fees and limits were refused before nonce acquisition.
 The Android example connected and synced. The iOS example launched, but
 the simulator rejected touch input. Hosted CI, optimized release builds and
 publication are separate checks.
