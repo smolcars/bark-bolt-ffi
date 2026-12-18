@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use bitcoin::{Address, Amount, FeeRate, Psbt, Script, ScriptBuf, Transaction};
 use log::{error, warn};
 
-use bark::chain::ChainSource;
+use bark::chain::CachedChainSource;
 use bark::onchain::{CpfpError, MakeCpfpFees, OnchainWalletTrait};
 
 use crate::error::BarkError;
@@ -143,6 +143,7 @@ fn validate_signed_psbt(original: &Psbt, signed_base64: &str) -> anyhow::Result<
     if signed.unsigned_tx != original.unsigned_tx {
         bail!("PSBT signer returned a different transaction than it was given");
     }
+    crate::core::ensure_psbt_finalized(&signed, original)?;
     Ok(signed)
 }
 
@@ -209,8 +210,8 @@ impl OnchainWalletTrait for CallbackWalletAdapter {
         ))
     }
 
-    async fn sync(&mut self, _chain: &ChainSource) -> anyhow::Result<()> {
-        // Forwards to the foreign wallet's own `sync`. Bark's `ChainSource`
+    async fn sync(&mut self, _chain: &CachedChainSource) -> anyhow::Result<()> {
+        // Forwards to the foreign wallet's own `sync`. Bark's `CachedChainSource`
         // (esplora/bitcoind) is not used by the foreign implementation — it
         // owns its chain backend — so it is not passed across the FFI.
         self.callbacks.sync().context("sync failed")?;
@@ -459,6 +460,114 @@ mod tests {
         let two = tx_paying(&[(spk(1), 1000), (spk(1), 1000)]);
         check_pays(&two, &required).unwrap();
     }
+    #[test]
+    fn signing_and_extraction_require_every_input_to_be_finalized() {
+        let mut tx = tx_paying(&[(spk(1), 1_900)]);
+        tx.input = vec![bitcoin::TxIn::default(); 2];
+        tx.input[1].previous_output.vout = 1;
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        for input in &mut psbt.inputs {
+            input.witness_utxo = Some(TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: spk(2),
+            });
+        }
+        psbt.inputs[0].final_script_witness = Some(bitcoin::Witness::from_slice(&[[1u8; 64]]));
+        assert!(crate::extract_tx_from_psbt(psbt.to_string())
+            .unwrap_err()
+            .message
+            .contains("input 1"));
+        assert!(validate_signed_psbt(&psbt, &psbt.to_string()).is_err());
+        let mut signed = psbt.clone();
+        signed.inputs[1].final_script_sig = Some(spk(3));
+        validate_signed_psbt(&psbt, &signed.to_string()).unwrap();
+        crate::extract_tx_from_psbt(signed.to_string()).unwrap();
+    }
+
+    #[test]
+    fn empty_final_fields_depend_on_the_spent_output() {
+        let mut tx = tx_paying(&[(spk(1), 900)]);
+        tx.input.push(bitcoin::TxIn::default());
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        let check = |p: &Psbt, valid| {
+            assert_eq!(validate_signed_psbt(p, &p.to_string()).is_ok(), valid);
+            assert_eq!(crate::extract_tx_from_psbt(p.to_string()).is_ok(), valid);
+        };
+        let input = &mut psbt.inputs[0];
+        input.witness_utxo = Some(TxOut {
+            value: Amount::from_sat(1000),
+            script_pubkey: ScriptBuf::new_p2wpkh(&"11".repeat(20).parse().unwrap()),
+        });
+        input.final_script_witness = Some(bitcoin::Witness::new());
+        check(&psbt, false);
+        let mut stripped = psbt.clone();
+        stripped.inputs[0].witness_utxo = None;
+        assert!(validate_signed_psbt(&psbt, &stripped.to_string()).is_err());
+        psbt.inputs[0].final_script_sig = Some(ScriptBuf::new());
+        check(&psbt, false);
+        psbt.inputs[0].final_script_witness = Some(bitcoin::Witness::from_slice(&[[1u8; 64]]));
+        check(&psbt, true);
+        psbt.inputs[0].final_script_witness = None;
+        psbt.inputs[0].witness_utxo.as_mut().unwrap().script_pubkey =
+            ScriptBuf::new_p2pkh(&"22".repeat(20).parse().unwrap());
+        check(&psbt, false);
+        psbt.inputs[0].final_script_sig = Some(spk(3));
+        check(&psbt, true);
+        // A bare OP_TRUE output needs no unlocking data.
+        psbt.inputs[0].witness_utxo.as_mut().unwrap().script_pubkey =
+            ScriptBuf::from_bytes(vec![0x51]);
+        psbt.inputs[0].final_script_sig = Some(ScriptBuf::new());
+        check(&psbt, true);
+    }
+
+    #[test]
+    fn wrapped_segwit_requires_a_final_witness_after_metadata_is_stripped() {
+        use bitcoin::script::{Builder, PushBytesBuf};
+
+        let mut tx = tx_paying(&[(spk(1), 900)]);
+        tx.input.push(bitcoin::TxIn::default());
+        let mut original = Psbt::from_unsigned_tx(tx).unwrap();
+        let legacy = Builder::new().push_int(1).into_script();
+        let p2wpkh = ScriptBuf::new_p2wpkh(&"11".repeat(20).parse().unwrap());
+        for (redeem, wrapped) in [
+            (legacy.clone(), false),
+            (p2wpkh, true),
+            (legacy.to_p2wsh(), true),
+        ] {
+            original.inputs[0].witness_utxo = Some(TxOut {
+                value: Amount::from_sat(1000),
+                script_pubkey: redeem.to_p2sh(),
+            });
+            original.inputs[0].redeem_script = Some(redeem.clone());
+            let mut signed = original.clone();
+            signed.inputs[0].redeem_script = None;
+            let push = PushBytesBuf::try_from(redeem.into_bytes()).unwrap();
+            signed.inputs[0].final_script_sig = Some(Builder::new().push_slice(push).into_script());
+            let check = |p: &Psbt, valid| {
+                let encoded = p.to_string();
+                let callback = validate_signed_psbt(&original, &encoded).is_ok();
+                let extraction = crate::extract_tx_from_psbt(encoded).is_ok();
+                assert_eq!((callback, extraction), (valid, valid));
+            };
+            check(&signed, !wrapped);
+            if wrapped {
+                signed.inputs[0].final_script_witness = Some(bitcoin::Witness::new());
+                check(&signed, false);
+                let mut stripped = signed.clone();
+                stripped.inputs[0].witness_utxo = None;
+                assert!(validate_signed_psbt(&original, &stripped.to_string()).is_err());
+                signed.inputs[0].final_script_witness =
+                    Some(bitcoin::Witness::from_slice(&[[0x51]]));
+                check(&signed, true);
+                // Substituting a legacy script cannot bypass the witness check.
+                signed.inputs[0].final_script_witness = None;
+                signed.inputs[0].final_script_sig =
+                    Some(Builder::new().push_slice([0x51]).into_script());
+                check(&signed, false);
+            }
+        }
+    }
+
     #[test]
     fn signing_preserves_the_requested_transaction() {
         let original = Psbt::from_unsigned_tx(tx_paying(&[(spk(1), 1000)])).unwrap();

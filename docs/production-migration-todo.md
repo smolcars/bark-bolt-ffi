@@ -1,6 +1,8 @@
 # Production migration checklist
 
-Status: task 22 moves to Bark 0.8.0 and adds Lightning send options,
+Task 36 covers the Bark 0.9.3 migration for SDK v0.14.0.
+
+Earlier milestones include the move to Bark 0.8.0 and Lightning send options,
 payment-request parsing, BIP 321 receive URIs and movement ids (v0.6.0).
 Original tasks 00–20 are complete. Noah follow-up 21 ships its supported
 scope in [v0.5.0](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.5.0):
@@ -25,8 +27,8 @@ Noah was notified. [Release verification](validation/v050-release.json) and
   Breaking SDK API changes are allowed; preserve existing wallet persistence compatibility.
 - Targets: iOS 16+, macOS 13+, Android API 24+, JVM 17. Retain the existing
   native ABI matrix unless a documented platform decision changes it.
-- Pin Bark master bfbe6b7c3088a09dd4e81c4ac24cdc763a627a8c and BoltFFI 0.31.1.
-  Matching October 19 Bark/captaind user images are verified and digest-pinned.
+- Pin Bark and BoltFFI. Task 36 moves the source pin to Bark 0.9.3 and
+  keeps BoltFFI 0.31.1. See that task for the matching RegTest versions.
 - Preserve the complete API: callbacks, logging, notifications, Lightning,
   recovery, boarding, refresh, offboarding, exits and onchain operations.
 - Actually run both apps on simulator/emulator against RegTest, and create
@@ -78,6 +80,216 @@ different claims. Record them separately; do not mark one from evidence of anoth
   during final cleanup. Its history remains in earlier commits.
 
 ## Tasks
+
+### 36 — Bark 0.9.3
+
+**Engineering plan and affected paths**
+
+- Compare upstream `lib-0.9.0..lib-0.9.3` including intervening releases.
+  Pin all four dependencies in `Cargo.toml` and `Cargo.lock` to `cc63468c`.
+  Record new wallet APIs, differences from upstream UniFFI, database changes
+  and rollout order in `docs/migration.md` and `CHANGELOG.md`. Keep published
+  artifacts and SwiftPM release staging separate from the source bump.
+- Adapt `src/config.rs`, `src/types.rs`, `src/core/{wallet,onchain,prepared_onchain}.rs`
+  and `src/ffi/{wallet,custom_onchain_wallet}.rs` to Bark's daemon, refresh,
+  chain cache and timestamp APIs. Handle the optional address key in
+  `src/functions.rs`. Keep wallet ownership and Tokio dispatch,
+  preserve Unix time units and direct chain checks, expose typed refresh results,
+  server limits and reconnection, and update `docs/api-baseline.json` and
+  affected native examples. Inventory separate new workflows such as HTLCs.
+- Carry the full server cosign session through external and prepared boards.
+  In `src/core/prepared_board.rs`, request the session with the public server
+  client and a peeked wallet key to preserve write-free preparation. Check
+  pinned keys, expiry, fees, input reservations and exact funding bytes.
+  Keep validation, signing, checkpoints and legacy recovery in Bark.
+- Verify matching images in `regtest/compose.yaml` and adjust
+  `regtest/captaind.toml` and `scripts/ark-dev.sh` if required. New boards
+  require watchmand to create the VTXO. Add `regtest/watchmand.toml` and
+  `regtest/watchmand.Dockerfile` with the verified upstream release binary,
+  the isolated server volume mounted read-only and no extra exposed ports. Run Rust tests
+  including `tests/{payments,prepared_board}.rs` on a fresh isolated project,
+  fmt, Clippy, Python/shell checks, local Apple/Android builds, API parity
+  and Swift/JVM contracts. The first live run showed that board acceptance
+  and confirmation can precede watchmand registration. Wait for actual
+  completion in `tests/support/board.rs`, `src/ffi/{mod,mailbox,wallet}.rs`,
+  `tests/{exit_estimate,payments,prepared_board}.rs` and both host contract
+  suites. Assert scheduled refreshes after sync and verify the consumed
+  session cannot be used again. The first exit run also showed stale
+  confirmations after mining. Invalidate Bark's cache on explicit exit and
+  board sync in `src/core/wallet.rs` and rerun the claim through reopen.
+  Add the local Lightning movement lookup to both wallet layers and the
+  baseline. Verify unknown, invalid and settled payment hashes and the
+  history link in `tests/payments.rs`. Exercise reconnection in both host
+  contracts and test upgrade from a temporary 0.9.0 database.
+  A fresh BDK locktime can exceed the Ark wallet's cached tip. Refresh
+  the tip before boarding in `src/core/{wallet,prepared_board}.rs`. Use
+  Bark's URL normalization and 60-second Esplora timeout for the independent
+  scan client in `src/core/onchain.rs`. Repeat the live and native checks.
+  Update the source version and RegTest prerequisites in `README.md`
+  and record local results in `docs/validation/bark-093-2026-12-18.md`.
+  Exercise typed delegated maintenance in `tests/payments.rs` just before
+  and exactly at the new RegTest refresh threshold. Check the returned
+  round ID and inputs. Keep release staging and CI results separate.
+
+**v0.14.0 binding plan**
+
+- Finish the Swift and Kotlin surface for Bark 0.9.3. Remove the unused
+  daemon wake API. Keep server code upstream. The Compose changes above are
+  only the isolated test dependencies for the SDK.
+- Use `src/{types,functions}.rs`, `src/core/{mod,wallet,htlc}.rs` and
+  `src/ffi/wallet.rs` to expose creation, out-of-band transfer of full encoded
+  HTLC VTXOs, claim, preimage lookup, pending sends and receives, sync and
+  refund observation. Preserve upstream key, claim, settlement and expiry
+  checks. Reject invalid or repeated inputs before claim. Expose policy
+  details on decoded and stored VTXOs. Keep preimages out of pending records
+  and errors. Include pending arkoor receives and registration progress.
+- Add planning, round registration, all delegated results and complete flush
+  reports through the wallet and typed records. Own one optional standalone
+  refresh task per wallet alongside the mailbox task in `src/ffi/mailbox.rs`.
+  Use Bark's tip watcher and manager. Serialize daemon handoff, shutdown and
+  drop, finish in-flight work, expose the latest report and changes without
+  retaining the wallet. Test start, repeated start, report, stop and handoff.
+- Expose balance summary, pending recovery sync, live and terminal exits,
+  exit eligibility, and board expiry selection. In `src/ffi/{db,mod}.rs`
+  share the existing read-only SQLite identity checks with datadir inspection.
+  Keep wallet identity, reservations and existing pending-board recovery.
+  Normalize local file URIs at both wallet boundaries in `src/ffi/onchain.rs`
+  and `src/ffi/wallet.rs` as well as inspection. Match upstream's handling of
+  ambiguous URI paths. Put payment and report records under `src/types/`,
+  and cancellable report waits in `src/ffi/refresh.rs`. Check typed invoice
+  expiry, HTLC policy, read-only identity and cancellation in host tests.
+- Bump Cargo and the derived Gradle version to 0.14.0. Update release notes,
+  migration guide and `docs/api-baseline.json`. Stage SwiftPM release files
+  only at release time. Exercise live two-wallet claim, expiry refund,
+  refresh and exit behavior in `tests/{payments,prepared_board}.rs`, plus
+  generated Swift and Kotlin contracts. Build SDKs and examples, rerun
+  Rust and tooling checks and record outcomes before the PR. Review the
+  committed changes locally before pushing. Check hosted CI separately.
+- Protect two-user HTLCs from generic recovery unlock in the core wallet.
+  Verify that the entire batch stays locked and can still settle. Observe the
+  expired balance after rolling the tip forward but before sync imports a
+  scheduled replacement in Rust, Swift and Kotlin. Gate RegTest
+  CLN startup on PostgreSQL's TCP listener in the Compose fixture. Confirm
+  on a fresh isolated stack. Use separate application IDs for device checks.
+
+**Review follow-up plan**
+
+- Keep the absolute funding expiry in `src/core/prepared_board.rs` across
+  cosign. Before publishing missing funding check the current tip plus
+  Bark's exit margin. Keep unaccepted transactions out of the BDK graph so
+  sync cannot broadcast them later. Preserve published-board cache repair
+  and single-use sessions. Test a real mempool rejection, retry at the
+  inclusive deadline, sync and safe disposal in `tests/prepared_board.rs`.
+  A retry before expiry via Bark sync must still record the matching signed
+  transaction despite its own reservation. Share the durable BDK write in
+  `src/core/prepared_onchain.rs` and verify it releases only its own locks.
+- In `src/ffi/{mailbox,wallet}.rs` let explicit refresh scheduling run with
+  the manual-sync daemon. Keep automatic daemon handoff exclusive. Exercise
+  both manual start orders and a new block in `tests/payments.rs`.
+- In `src/core/onchain.rs` fetch backend estimates into Bark's independent
+  cache when reading fees or draining without an override. Preserve explicit
+  rates and fallback behavior. Check successful estimates with the Esplora
+  fixture and fallback with Bitcoin Core. Clarify the HTLC settlement amount
+  and funding retry behavior in `docs/migration.md` and wallet docs. Rebuild
+  the bindings and rerun affected suites before the next review.
+- Cross-check the free functions and callbacks in Bark's imported FFI.
+  In `src/{functions,types/payments}.rs` add wallet-free BOLT11 decoding
+  with the same `lightning-invoice` version already in the lockfile.
+  Preserve millisatoshis, round up to sats and distinguish direct and hashed
+  descriptions. Decoding does not check wallet network or current time.
+  In `src/{core/mod,functions,ffi/custom_onchain_wallet}.rs`, require a final
+  script or witness for each PSBT input at extraction and after signing.
+  Keep transaction identity checks. Exercise partial and finalized inputs,
+  live invoices and host calls in Rust, Swift and Kotlin. Update Cargo,
+  API parity, the guide and release notes before rebuilding.
+
+- In `src/ffi/mailbox.rs`, interrupt watcher setup on wallet close and
+  guard the worker's first poll. Let an already running flush finish.
+  Test dropping a wallet during a stalled Esplora tip fetch, then rerun
+  live scheduler and daemon handoff coverage. Correct whole-wallet exit
+  eligibility in `src/ffi/wallet.rs`.
+- In `src/core/prepared_board.rs`, compare the wallet's cached board terms
+  with the fresh connection before requesting a session. Verify pricing
+  and limits against live Ark info with a simulated stale local copy. Keep
+  selection on the actual script, which requires the server's ephemeral key.
+  Repeat local SDK builds, API parity, live and host contracts after these
+  changes.
+
+**Prepared board recovery follow-up**
+
+- In `src/core/prepared_board.rs`, use Bark's live funding action to publish
+  on retry. Preserve cache repair for published transactions. A removed
+  checkpoint must never fund a board, even when the tip rolls back. Let
+  discard release unrecorded reservations after terminal failure, including
+  boards with conflicting spends. Keep locks while persistence is unresolved.
+- In `src/core/{wallet,prepared_onchain}.rs`, attach a reopened wallet to
+  its own matching signed funding reservation. Match the canonical wallet
+  owner and exact stored PSBT. Refuse unrelated overlaps.
+- In `tests/prepared_board.rs` exercise terminal failure then rollback on a
+  disposable Bitcoin Core node, shared-handle restart, unrelated locks,
+  and disposal with one of two inputs spent. Check both funding status and
+  remaining input availability. Repeat SDK, live contracts and Rust checks.
+
+**PR feedback and release plan**
+
+- In `src/core/mod.rs` and the custom wallet tests, check the unlocking
+  data required by standard funding scripts at both PSBT boundaries.
+  Preserve zero-data spends and native witness inputs with empty scriptSig.
+- In `src/core/{prepared_board,wallet}.rs`, check for publication again
+  before reporting a closed board. Use Bark's state sets on the exit status
+  that is actually returned. Report all HTLC IDs blocking a manual unlock
+  before performing any writes.
+- In the host and Rust contracts, compare invoice expiry with signed times,
+  bound Swift waits and check that recovered boards became spendable. Verify
+  the Kotlin coordinates, SQLite preflight assumptions and whole-wallet
+  preview limitations in the guide. Repeat local builds and RegTest checks.
+- After merge, use the successful main CI run for that merge commit.
+  Verify the Actions archive digests, five Apple slices, Android ABIs and
+  alignment, JVM library and both POMs. Stage the Swift sources,
+  `Package.swift`, provenance and installation docs on main. Tag the
+  release commit, publish the nine assets for v0.14.0 and verify public
+  checksums and a clean SwiftPM consumer. Preserve prior release artifacts.
+
+**Wrapped SegWit follow-up**
+
+- In `src/core/mod.rs`, inspect the redeem script carried by a P2SH
+  scriptSig. Require a nonempty witness for wrapped P2WPKH and P2WSH even
+  when the signer removed the redeem script metadata. Retain legacy P2SH
+  support and leave signature verification to the chain.
+- In `src/ffi/custom_onchain_wallet.rs`, demonstrate the missing witness at
+  extraction and callback validation. Cover absent and empty witnesses,
+  stripped metadata, complete inputs and a legacy redeem script. Repeat
+  Rust checks, regenerated host builds and the PSBT contracts.
+
+**Implementation and local results**
+
+The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
+lists the breaking calls, new APIs, refresh defaults and safe board workflow.
+The [validation record](validation/bark-093-2026-12-18.md) includes commands,
+transaction IDs and remaining limits. All 143 Rust tests with RegTest enabled,
+20 Swift contracts and 19 JVM contracts passed. Both arm64 example apps built.
+All 19 tests also passed with the packaged JAR. The upgrade retained the
+fingerprint, transaction ID, single movement and 99,670 spendable sats.
+Review follow-up verified the inclusive funding deadline, successful
+recovery before expiry, refresh in both manual daemon start orders, fee
+selection, offline invoice decoding and unfinished PSBT rejection. Dropping
+a wallet now interrupts a stalled tip fetch. A pre-canceled worker produced
+no flush. Stale board fees and limits were refused before nonce acquisition.
+The separate board recovery rerun reproduced and fixed funding after tip
+rollback, rejection of a retained wallet's own reservation and stranded
+inputs after a competing spend. The original pending transaction recovered
+after reopen and unrelated overlaps were still rejected.
+The review reruns covered empty PSBT fields, HTLC errors naming both inputs,
+exit filtering after cancellation or restart and the expected output IDs
+on a successful board. Both languages verified signed invoice expiry.
+The generated Android and JVM POMs specify 0.14.0.
+Both PSBT entry points previously accepted a wrapped witness program
+without its witness. They now check the redeem script and require the
+witness. Swift and JVM consumers extracted the same transaction as Bitcoin
+Core and rejected both unfinished variants.
+The Android example connected and synced. The iOS example launched, but
+the simulator rejected touch input. Hosted CI, optimized release builds and
+publication are separate checks.
 
 ### 35 — RoundState input VTXO IDs (v0.13.0)
 

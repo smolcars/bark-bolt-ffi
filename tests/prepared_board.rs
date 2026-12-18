@@ -1,3 +1,6 @@
+#[path = "support/board.rs"]
+mod board;
+
 use bark_bolt_ffi::wallet::WalletOpenArgs;
 use bark_bolt_ffi::{
     generate_mnemonic, BarkErrorCode, BroadcastOutcome, Config, ExitState, ExitTxStatus, Network,
@@ -63,6 +66,8 @@ fn live_prepared_board_exact_fees_reservations_status_and_cancel_reopen() {
             assert_eq!(wallet.prepare_board(OnchainSendAmount::DrainAll,rate,true, None).await.unwrap_err().code,BarkErrorCode::InvalidFeeRate);
         }
         assert_eq!(wallet.prepare_board(OnchainSendAmount::Amount {amount_sats:1},10,true, None).await.unwrap_err().code,BarkErrorCode::BelowMinimumBoardAmount);
+        // The minimum applies to the VTXO after the Ark fee.
+        assert_eq!(wallet.prepare_board(OnchainSendAmount::Amount {amount_sats:20_000},10,true, None).await.unwrap_err().code,BarkErrorCode::BelowMinimumBoardAmount);
         assert_eq!(wallet.prepare_board(OnchainSendAmount::Amount {amount_sats:500_000},10,true, None).await.unwrap_err().code,BarkErrorCode::InsufficientFunds);
         assert_eq!(files(directory.path()),before);
         let preview = wallet.prepare_board(OnchainSendAmount::DrainAll,10,true, None).await.unwrap();
@@ -91,6 +96,12 @@ fn live_prepared_board_exact_fees_reservations_status_and_cancel_reopen() {
         assert!(matches!(not_attempted.broadcast, BroadcastOutcome::NotAttempted { .. }));
         assert_eq!(wallet.transaction_status(prepared.txid.clone()).await.unwrap(), TransactionStatus::NotFound);
         assert!(wallet.pending_boards().await.unwrap().is_empty());
+        // The server already cosigned the first transaction. A fresh proposal
+        // must open a new session even though the movement was never stored.
+        assert_eq!(wallet.submit_prepared_board(prepared.id.clone()).await.unwrap_err().code, BarkErrorCode::PreparedBoardChanged);
+        wallet.discard_prepared_board(prepared.id).await.unwrap();
+        let prepared = wallet.prepare_board(OnchainSendAmount::DrainAll,10,true, None).await.unwrap();
+        assert_ne!(prepared.txid, not_attempted.txid);
         connection.execute_batch("DROP TRIGGER fail_board; CREATE TRIGGER fail_board_cache BEFORE INSERT ON bdk_txs BEGIN SELECT RAISE(ABORT, 'board funding cache write failure'); END;").unwrap();
         let cache_failed = wallet.submit_prepared_board(prepared.id.clone()).await.unwrap();
         assert!(matches!(cache_failed.broadcast, BroadcastOutcome::Failed { ref reason } if reason.contains("funding cache write failed")));
@@ -125,10 +136,12 @@ fn live_prepared_board_exact_fees_reservations_status_and_cancel_reopen() {
         wallet.discard_prepared_board(prepared.id).await.unwrap();
         regtest(&["generate","6"]);
         assert!(matches!(wallet.transaction_status(result.txid).await.unwrap(),TransactionStatus::Confirmed {..}));
-        wallet.sync().await.unwrap();
+        board::sync_until_registered(&wallet).await;
         assert_eq!(wallet.balance().await.unwrap().spendable_sats,prepared.net_sats);
         let id=result.vtxo_ids[0].clone();
         wallet.start_exit_for_vtxos(vec![id.clone()]).await.unwrap();
+        assert_eq!(wallet.list_live_exits(false,false).await.unwrap()[0].vtxo_id,id);
+        assert!(wallet.list_finished_exits(false,false).await.unwrap().is_empty());
         assert!(wallet.cancel_exit(id.clone()).await.unwrap().canceled);
         assert!(wallet.get_exit_vtxos().await.unwrap().is_empty());
         drop(wallet); drop(onchain);
@@ -224,7 +237,7 @@ fn live_board_rejects_external_spend_and_claimed_exit_survives_reopen() {
         assert!(matches!(result.broadcast, BroadcastOutcome::Accepted));
         wallet.discard_prepared_board(preview.id).await.unwrap();
         regtest(&["generate", "6"]);
-        wallet.sync().await.unwrap();
+        board::sync_until_registered(&wallet).await;
         onchain.sync().await.unwrap();
         let id = result.vtxo_ids[0].clone();
         let reserved = wallet.prepare_board(OnchainSendAmount::DrainAll, 1, true, None).await.unwrap();
@@ -281,7 +294,8 @@ fn live_board_rejects_external_spend_and_claimed_exit_survives_reopen() {
         .await
         .unwrap();
         assert!(wallet.get_exit_vtxos().await.unwrap().is_empty());
-        let exits = wallet.list_all_exits(true, true).await.unwrap();
+        assert!(wallet.list_live_exits(true,true).await.unwrap().is_empty());
+        let exits = wallet.list_finished_exits(true, true).await.unwrap();
         let exit = exits.iter().find(|exit| exit.vtxo_id == id).unwrap();
         assert!(matches!(exit.state, ExitState::Claimed { .. }));
         assert_eq!(exit.amount_sats, preview.net_sats);
@@ -308,7 +322,10 @@ impl ReorgNode {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let output=std::process::Command::new("docker").args(["run","--rm","-d","--name",&name,"-p","127.0.0.1::18443",
+        let project =
+            std::env::var("COMPOSE_PROJECT_NAME").unwrap_or_else(|_| "bark-bolt-ffi".into());
+        let network = format!("{project}_default");
+        let output=std::process::Command::new("docker").args(["run","--rm","-d","--name",&name,"--network",&network,"-p","127.0.0.1::18443",
             "bitcoin/bitcoin@sha256:da25cedc66b1daefff9f412ee196c901a899c3fa68a33b20849c3e08b5c40d63",
             "-regtest","-server","-txindex","-blockfilterindex","-rpcbind=0.0.0.0","-rpcallowip=0.0.0.0/0","-rpcuser=second","-rpcpassword=ark","-fallbackfee=0.00001"]).output().unwrap();
         assert!(
@@ -333,7 +350,7 @@ impl ReorgNode {
         for _ in 0..100 {
             if node.raw(&["getblockcount"]).status.success() {
                 node.rpc(&["createwallet", "miner"]);
-                node.mine(101);
+
                 return node;
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -364,6 +381,20 @@ impl ReorgNode {
         );
         String::from_utf8(result.stdout).unwrap().trim().into()
     }
+    // The server must also know the parent transaction. Fork the test chain
+    // after funding and disconnect before mining or invalidating any blocks.
+    fn fork_from_stack(&self) {
+        let tip = regtest(&["bcli", "getbestblockhash"]);
+        self.rpc(&["addnode", "bitcoind:18444", "onetry"]);
+        for _ in 0..150 {
+            if self.rpc(&["getbestblockhash"]) == tip {
+                self.rpc(&["setnetworkactive", "false"]);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        panic!("disposable Bitcoin node failed to sync");
+    }
     fn mine(&self, blocks: u32) {
         self.rpc(&[
             "generatetoaddress",
@@ -386,6 +417,7 @@ fn live_prepared_board_rejects_reorg_spend_below_cached_tip() {
         return;
     }
     let node = ReorgNode::start();
+    node.mine(101);
     let mut config = config();
     config.bitcoind_address = Some(format!("http://127.0.0.1:{}", node.port));
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -609,6 +641,7 @@ where
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>,
 {
     let node = ReorgNode::start();
+    node.mine(101);
     let mut config = config();
     config.bitcoind_address = Some(format!("http://127.0.0.1:{}", node.port));
     tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -787,9 +820,31 @@ fn live_external_board_funding_address_round_trip() {
             .unwrap();
         wallet.sync().await.unwrap();
         let tip: u32 = regtest(&["bcli", "getblockcount"]).parse().unwrap();
-        let funding = wallet.board_funding_address().await.unwrap();
-        // RegTest's board_lifetime (4320) is capped at the server's 288-block VTXO lifetime.
-        assert_eq!(funding.expiry_height, tip + 288);
+        assert!(wallet
+            .board_funding_address_with_expiry(tip + 289)
+            .await
+            .is_err());
+        let key = wallet.derive_store_next_keypair().await.unwrap();
+        let legacy = wallet
+            .legacy_board_funding_address(key.index, tip + 200)
+            .await
+            .unwrap();
+        assert_eq!(legacy.user_pubkey, key.public_key);
+        assert!(legacy.session.is_none());
+        let funding = wallet
+            .board_funding_address_with_expiry(tip + 210)
+            .await
+            .unwrap();
+        let session = funding
+            .session
+            .as_ref()
+            .expect("new boards require a session");
+        assert_eq!(
+            hex::decode(&session.ephemeral_server_pubkey).unwrap().len(),
+            33
+        );
+        assert_eq!(hex::decode(&session.server_pub_nonce).unwrap().len(), 66);
+        assert_eq!(funding.expiry_height, tip + 210);
 
         // Another wallet (bitcoind's) funds and finalises the board PSBT.
         let outputs = format!(r#"[{{"{}":0.001}}]"#, funding.address);
@@ -809,6 +864,10 @@ fn live_external_board_funding_address_round_trip() {
         assert_eq!(signed["complete"], true);
         let psbt = signed["psbt"].as_str().unwrap().to_owned();
 
+        let mut missing = funding.clone();
+        missing.session = None;
+        assert!(wallet.board_psbt(psbt.clone(), missing).await.is_err());
+
         // A record that doesn't match a wallet key is refused.
         let mut foreign = funding.clone();
         foreign.user_pubkey =
@@ -819,7 +878,7 @@ fn live_external_board_funding_address_round_trip() {
         assert_eq!(board.amount_sats, 100_000 - 330); // net of RegTest's minimum board fee
         assert_eq!(board.vtxo_ids.len(), 1);
         regtest(&["generate", "2"]);
-        wallet.sync().await.unwrap();
+        board::sync_until_registered(&wallet).await;
         wallet.sync_pending_boards().await.unwrap();
         let vtxo = wallet
             .vtxos()
@@ -906,8 +965,6 @@ fn live_prepared_board_refuses_lifetime_bark_would_refuse() {
             .await
             .unwrap();
         regtest(&["generate", "1"]);
-        // Bark caches the chain tip for a second.
-        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         assert_eq!(
             wallet
                 .submit_prepared_board(prepared.id.clone())
@@ -918,5 +975,306 @@ fn live_prepared_board_refuses_lifetime_bark_would_refuse() {
         );
         assert!(wallet.pending_boards().await.unwrap().is_empty());
         wallet.discard_prepared_board(prepared.id).await.unwrap();
+    });
+}
+
+struct RejectedBoard {
+    wallet: Wallet,
+    onchain: OnchainWallet,
+    directory: tempfile::TempDir,
+    mnemonic: String,
+    settings: Config,
+    vtxo_ids: Vec<String>,
+    inputs: Vec<OutPoint>,
+    id: String,
+    txid: String,
+}
+
+async fn rejected_board(node: Option<&ReorgNode>, inputs: usize) -> RejectedBoard {
+    let directory = tempfile::tempdir().unwrap();
+    let mnemonic = generate_mnemonic().unwrap();
+    let mut settings = config();
+    settings.board_lifetime = Some(48);
+    settings.vtxo_exit_margin = Some(2);
+    if let Some(node) = node {
+        settings.bitcoind_address = Some(format!("http://127.0.0.1:{}", node.port));
+    }
+    let onchain = OnchainWallet::default(
+        Network::Regtest,
+        mnemonic.clone(),
+        settings.clone(),
+        directory.path().to_str().unwrap().into(),
+    )
+    .await
+    .unwrap();
+    let wallet = Wallet::open_with_onchain(
+        Network::Regtest,
+        mnemonic.clone(),
+        settings.clone(),
+        args(directory.path()),
+        &onchain,
+    )
+    .await
+    .unwrap();
+    let address = onchain.new_address().await.unwrap();
+    for _ in 0..inputs {
+        regtest(&["send-to", &address, "0.001"]);
+    }
+    if let Some(node) = node {
+        node.fork_from_stack();
+    }
+    onchain.sync().await.unwrap();
+    let prepared = wallet
+        .prepare_board(OnchainSendAmount::DrainAll, 10, true, None)
+        .await
+        .unwrap();
+    assert_eq!(prepared.inputs.len(), inputs);
+    let id = prepared.id;
+    let txid = prepared.txid;
+    // Reject only this transaction in Core's mempool, including Bark's initial attempt.
+    let prioritise = |delta| {
+        if let Some(node) = node {
+            node.rpc(&["prioritisetransaction", &txid, "0", delta]);
+        } else {
+            regtest(&["bcli", "prioritisetransaction", &txid, "0", delta]);
+        }
+    };
+    prioritise("-1000000");
+    let failed = wallet.submit_prepared_board(id.clone()).await.unwrap();
+    assert!(
+        matches!(failed.broadcast, BroadcastOutcome::Failed { .. }),
+        "{:?}",
+        failed.broadcast
+    );
+    assert_eq!(wallet.pending_boards().await.unwrap().len(), 1);
+    assert_eq!(
+        wallet.transaction_status(txid.clone()).await.unwrap(),
+        TransactionStatus::NotFound
+    );
+    prioritise("1000000");
+    RejectedBoard {
+        directory,
+        onchain,
+        wallet,
+        mnemonic,
+        settings,
+        vtxo_ids: failed.vtxo_ids,
+        inputs: prepared.inputs,
+        id,
+        txid,
+    }
+}
+
+async fn verify_registered_board(wallet: &Wallet, expected: &[String]) {
+    board::sync_until_registered(wallet).await;
+    let history = wallet.history().await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].status, "successful");
+    assert!(!expected.is_empty());
+    assert_eq!(history[0].output_vtxo_ids, expected);
+}
+
+#[test]
+fn live_sync_can_publish_a_rejected_prepared_board_before_deadline() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let RejectedBoard {
+            directory: _directory,
+            onchain,
+            wallet,
+            vtxo_ids,
+            id,
+            txid,
+            ..
+        } = rejected_board(None, 1).await;
+        wallet.sync_pending_boards().await.unwrap();
+        assert_eq!(
+            wallet.transaction_status(txid.clone()).await.unwrap(),
+            TransactionStatus::InMempool
+        );
+        assert!(onchain
+            .transactions()
+            .await
+            .unwrap()
+            .iter()
+            .any(|tx| tx.txid == txid));
+        regtest(&["generate", "6"]);
+        verify_registered_board(&wallet, &vtxo_ids).await;
+        // A finished board has no checkpoint, but its funding is visible.
+        let result = wallet.submit_prepared_board(id.clone()).await.unwrap();
+        assert!(matches!(result.broadcast, BroadcastOutcome::Accepted));
+        assert_eq!(result.txid, txid);
+        wallet.discard_prepared_board(id).await.unwrap();
+    });
+}
+
+#[test]
+fn live_unpublished_board_cannot_be_retried_at_funding_deadline() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let RejectedBoard {
+            directory: _directory,
+            onchain,
+            wallet,
+            id,
+            txid,
+            ..
+        } = rejected_board(None, 1).await;
+        regtest(&["generate", "46"]);
+        let error = wallet.submit_prepared_board(id.clone()).await.unwrap_err();
+        assert_eq!(error.code, BarkErrorCode::PreparedBoardChanged);
+        assert!(onchain
+            .transactions()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| t.txid != txid));
+        wallet.sync_pending_boards().await.unwrap();
+        assert!(wallet.pending_boards().await.unwrap().is_empty());
+        wallet.discard_prepared_board(id).await.unwrap();
+        onchain.sync().await.unwrap();
+        assert_eq!(
+            wallet.transaction_status(txid).await.unwrap(),
+            TransactionStatus::NotFound
+        );
+        assert_eq!(onchain.balance().await.unwrap().total_sats, 100_000);
+    });
+}
+
+#[test]
+fn live_rejected_board_stays_failed_after_tip_rollback() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    let node = ReorgNode::start();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let board = rejected_board(Some(&node), 1).await;
+        node.mine(46);
+        board.wallet.sync_pending_boards().await.unwrap();
+        assert!(board.wallet.pending_boards().await.unwrap().is_empty());
+        node.rpc(&["invalidateblock", &node.rpc(&["getbestblockhash"])]);
+        let retry = board.wallet.submit_prepared_board(board.id.clone()).await;
+        assert!(!node.rpc(&["getrawmempool"]).contains(&board.txid));
+        assert_eq!(
+            board.wallet.transaction_status(board.txid).await.unwrap(),
+            TransactionStatus::NotFound
+        );
+        assert_eq!(retry.unwrap_err().code, BarkErrorCode::PreparedBoardChanged);
+        board.wallet.discard_prepared_board(board.id).await.unwrap();
+    });
+}
+
+async fn independent_onchain(board: &RejectedBoard, path: &Path) -> OnchainWallet {
+    let other = OnchainWallet::default(
+        Network::Regtest,
+        board.mnemonic.clone(),
+        board.settings.clone(),
+        path.to_str().unwrap().into(),
+    )
+    .await
+    .unwrap();
+    other.new_address().await.unwrap();
+    other.sync().await.unwrap();
+    other
+}
+
+#[test]
+fn live_rejected_board_reopens_only_with_its_own_reservation() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let board = rejected_board(None, 1).await;
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = independent_onchain(&board, other_dir.path()).await;
+        let conflict = other
+            .prepare_send(
+                regtest(&["bcli", "getnewaddress"]),
+                OnchainSendAmount::DrainAll,
+                1,
+                true,
+            )
+            .await
+            .unwrap();
+        drop(board.wallet);
+        let open = async |onchain: &OnchainWallet| {
+            Wallet::open_with_onchain(
+                Network::Regtest,
+                board.mnemonic.clone(),
+                board.settings.clone(),
+                args(board.directory.path()),
+                onchain,
+            )
+            .await
+        };
+        let error = open(&other)
+            .await
+            .err()
+            .expect("unrelated reservation accepted");
+        assert_eq!(error.code, BarkErrorCode::PreparedInputsUnavailable);
+        other.discard_prepared(conflict.id).await.unwrap();
+        let wallet = open(&board.onchain).await.unwrap();
+        let result = wallet
+            .submit_prepared_board(board.id.clone())
+            .await
+            .unwrap();
+        assert!(matches!(result.broadcast, BroadcastOutcome::Accepted));
+        assert_eq!(
+            wallet.transaction_status(board.txid).await.unwrap(),
+            TransactionStatus::InMempool
+        );
+        wallet.discard_prepared_board(board.id).await.unwrap();
+        regtest(&["generate", "6"]);
+        verify_registered_board(&wallet, &board.vtxo_ids).await;
+    });
+}
+
+#[test]
+fn live_rejected_board_releases_unspent_input_after_terminal_conflict() {
+    if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+        return;
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let board = rejected_board(None, 2).await;
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = independent_onchain(&board, other_dir.path()).await;
+        let destination = regtest(&["bcli", "getnewaddress"]);
+        let spend = other
+            .prepare_send(
+                destination.clone(),
+                OnchainSendAmount::Amount { amount_sats: 50000 },
+                2,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(spend.inputs.len(), 1);
+        let result = other.broadcast_prepared(spend.id).await.unwrap();
+        assert!(matches!(result.broadcast, BroadcastOutcome::Accepted));
+        regtest(&["generate", "46"]);
+        board.wallet.sync_pending_boards().await.unwrap();
+        assert!(board.wallet.pending_boards().await.unwrap().is_empty());
+        board.wallet.discard_prepared_board(board.id).await.unwrap();
+        board.onchain.sync().await.unwrap();
+        let remaining = board
+            .onchain
+            .prepare_send(destination, OnchainSendAmount::DrainAll, 1, true)
+            .await
+            .unwrap();
+        let unspent = board
+            .inputs
+            .iter()
+            .find(|input| *input != &spend.inputs[0])
+            .unwrap();
+        assert!(remaining.inputs.contains(unspent));
+        board.onchain.discard_prepared(remaining.id).await.unwrap();
+        assert_eq!(
+            board.wallet.transaction_status(board.txid).await.unwrap(),
+            TransactionStatus::NotFound
+        );
     });
 }

@@ -35,6 +35,15 @@ pub fn validate_ark_address(address: String) -> Result<bool, BarkError> {
     }
 }
 
+/// Inspect a signed BOLT11 invoice offline. Check the expiry and use the
+/// paying wallet's parse_payment_request to validate the network.
+#[boltffi::export]
+pub fn decode_bolt11_invoice(invoice: String) -> Result<crate::Bolt11InvoiceDetails, BarkError> {
+    let invoice: ark::lightning::Bolt11Invoice =
+        invoice.trim().parse().context("invalid BOLT11 invoice")?;
+    Ok((&invoice).into())
+}
+
 /// Extract a signed transaction from a PSBT
 ///
 /// Takes a base64-encoded PSBT and extracts the final signed transaction.
@@ -55,6 +64,7 @@ pub fn extract_tx_from_psbt(psbt_base64: String) -> Result<String, BarkError> {
 
     let psbt = Psbt::from_str(&psbt_base64).context("invalid PSBT")?;
 
+    crate::core::ensure_psbt_finalized(&psbt, &psbt)?;
     let tx = psbt.extract_tx().context("Failed to extract transaction")?;
 
     Ok(serialize_hex(&tx))
@@ -83,13 +93,33 @@ pub fn decode_vtxo(hex_or_base64: String) -> Result<crate::Vtxo, BarkError> {
     Ok(crate::core::wallet::parse_vtxo(&hex_or_base64)?.into())
 }
 
+/// Inspect the genesis of a full VTXO locally, including after an HTLC spend.
+#[boltffi::export]
+pub fn has_script_arkoor_genesis(hex_or_base64: String) -> Result<bool, BarkError> {
+    Ok(crate::core::wallet::parse_vtxo(&hex_or_base64)?.has_script_arkoor_genesis())
+}
+
 /// Parse an Ark address locally. The user pubkey is absent for policies without one.
 #[boltffi::export]
 pub fn parse_ark_address(address: String) -> Result<crate::ParsedArkAddress, BarkError> {
     let address: ark::Address = address.parse().context("invalid Ark address")?;
     Ok(crate::ParsedArkAddress {
         ark_id: address.ark_id().to_string(),
-        user_pubkey: Some(address.policy().user_pubkey().to_string()),
+        user_pubkey: address.policy().user_pubkey().map(|key| key.to_string()),
         is_testnet: address.is_testnet(),
     })
+}
+
+/// A random HTLC preimage. Keep it secret until claiming.
+#[boltffi::export]
+pub fn generate_preimage() -> String {
+    ark::lightning::Preimage::random().to_string()
+}
+
+/// The payment hash to share with the payer, as 32 bytes in hex.
+#[boltffi::export]
+pub fn payment_hash_for_preimage(preimage: String) -> Result<String, BarkError> {
+    Ok(crate::core::htlc::parse_preimage(&preimage)?
+        .compute_payment_hash()
+        .to_string())
 }

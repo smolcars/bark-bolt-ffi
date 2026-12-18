@@ -1,19 +1,24 @@
 # Bark BoltFFI
 
-Native **Swift and Kotlin** bindings for [Bark 0.8.0](https://gitlab.com/ark-bitcoin/bark/-/tree/lib-0.8.0),
+Native **Swift and Kotlin** bindings for [Bark 0.9.3](https://gitlab.com/ark-bitcoin/bark/-/tree/lib-0.9.3),
 using BoltFFI 0.31.1. Includes SwiftUI and Jetpack Compose example wallets,
 isolated Bitcoin/Ark/Lightning RegTest infrastructure and GitHub Actions.
 
 See [installation and breaking changes](docs/migration.md), the
 [production checklist](docs/production-migration-todo.md) and
-[validation evidence](docs/validation/2026-10-19-master.md). The examples perform wallet
-operations through the generated SDKs; RegTest helpers supply test coins and blocks.
+[Bark 0.9.3 validation](docs/validation/bark-093-2026-12-18.md). The examples
+perform wallet operations through the generated SDKs. RegTest helpers supply
+test coins and blocks.
 
 Targets: iOS 16+, macOS 13+, Android API 24+, JVM 17. Swift and Kotlin APIs may
 break from the original UniFFI API. Rust retains upstream wallet logic,
 transaction/PSBT validation, SQLite persistence and native datadir locking.
 
 ## Install
+
+Build SDK v0.14.0 from source to use Bark 0.9.3. The published
+v0.13.0 packages still contain Bark 0.9.0. Read the
+[upgrade notes](docs/migration.md#bark-093-v0140) before boarding.
 
 Swift: add `https://github.com/smolcars/bark-bolt-ffi` in Xcode and link
 `BarkBoltFFI`. The root SwiftPM package uses the versioned, checksummed release
@@ -68,6 +73,11 @@ setup. `setup-everything` starts/funds Bitcoin, Ark, the reference Bark wallet a
 Lightning, reusing existing wallets and channels. The familiar `up`, `down`,
 `create-wallet`, `create-bark-wallet`, `fund-aspd`, `setup-lightning`, `aspd`,
 `lncli` and `cln` recipes are available through `just --list`.
+
+The stack runs both `captaind` and `watchmand`. Docker pulls the
+checksum-pinned Linux x86_64 watchmand release from GitLab during the build.
+On ARM hosts enable amd64 emulation. After mining, sync until registration
+finishes and the board becomes spendable.
 
 Docker Compose uses isolated `bark-bolt-ffi` volumes. Normal `just down` preserves
 wallet volumes; setup never forcibly replaces a wallet.

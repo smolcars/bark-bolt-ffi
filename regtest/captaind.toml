@@ -6,7 +6,7 @@ min_board_amount = "20000 sat"
 vtxo_exit_delta = 12
 max_vtxo_exit_depth = 100
 max_arkoor_fanout = 4
-required_board_confirmations = 1
+board_trust_confirmations = 1
 min_trusted_confs = 1
 rpc_rich_errors = true
 sync_manager_block_poll_interval = "100ms"
@@ -85,6 +85,7 @@ fallback_fee_rate_slow = "4sat/vb"
 [rpc]
 public_address = "0.0.0.0:3535"
 admin_address = "127.0.0.1:3536"
+internal_address = "127.0.0.1:3539"
 integration_address = "127.0.0.1:3537"
 [postgres]
 host = "postgres"
@@ -98,9 +99,8 @@ url = "http://bitcoind:18443"
 rpc_user = "second"
 rpc_pass = "ark"
 
-[[cln_array]]
+[cln]
 uri = "https://cln:9736"
-priority = 10
 server_cert_path = "/data/cln/regtest/ca.pem"
 client_cert_path = "/data/cln/regtest/client.pem"
 client_key_path = "/data/cln/regtest/client-key.pem"

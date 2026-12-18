@@ -1,8 +1,180 @@
 # Installing and migrating
 
-This SDK exposes Bark 0.9.0 (`lib-0.9.0`, commit
-`bee6aeaeb303f6c3bc87f9ac1f005185238bbf11`, 2026-11-19) through BoltFFI 0.31.1. Swift and Kotlin are the
-supported consumer languages. The Rust core remains in this repository.
+Source builds use [Bark 0.9.3](https://gitlab.com/ark-bitcoin/bark/-/tags/lib-0.9.3)
+(`cc63468c0fb84af6cceb68cfea2e2903dc55eeef`) through BoltFFI 0.31.1.
+The v0.13.0 packages below still use Bark 0.9.0. Build both the bindings and
+native libraries locally for this migration. Never mix the two versions.
+
+## Bark 0.9.3 (v0.14.0)
+
+**Check the provider before boarding.** The new board protocol requires
+a server running 0.9.1 or later with watchmand. The SDK uses the provider's
+existing public endpoint. The Compose services in this repository are only
+for isolated RegTest verification.
+
+Back up the wallet before first open.
+Bark migrates existing SQLite databases in place, adding `bark_board` (44)
+and `bark_htlc_preimage` (45). Pending legacy boards keep their original
+funding transaction. Downgrading a migrated database is untested.
+The [local validation record](validation/bark-093-2026-12-18.md) covers a
+pending board carried across the upgrade and a self-signed refresh.
+
+### Swift and Kotlin changes since v0.13.0
+
+| Previous use | Updated app code |
+| --- | --- |
+| `wallet.refreshServer()` | Use `wallet.reconnectServer()` to replace the validated server connection. |
+| `wallet.maintenanceDelegated()` | Set `Config.autoRefreshStrategy` to Swift `.delegated` or Kotlin `AutoRefreshStrategy.DELEGATED` when opening the wallet, then call `maintenance()`. |
+| `Config.serverAccessToken` | Remove the argument. Prefer named arguments for the updated config record. |
+| `refreshVtxos(…)` returning a debug string | Handle an optional `RoundStatus`. Confirmed and unconfirmed carry `fundingTxid`. Failed carries `error`. Pending and canceled have no payload. |
+| `maintenanceRefresh()` returning a debug string | Handle an optional `MaintenanceRefresh`. Self-signed carries `status` and delegated carries `roundStateId`. An absent result means no refresh was submitted. |
+| Reading server capabilities | `ArkInfo` adds `maxBoardAmountSats`, `maxRoundAmountSats`, `maxRoundParticipationInputs`, `maxOffboardInputs` and `tosLink`. The SDK already exposed `mailboxPubkey`. |
+| Finding a Lightning send after settlement | `wallet.lightningSendMovementId(paymentHash)` reads the latest attempt's local movement ID, or nil/null if none was recorded. In Swift use the `paymentHash:` argument label. |
+| Reading a VTXO | `userPubkey` can be absent. Use `htlcPolicy` for a two-user contract. Use `hasScriptArkoorGenesis` on a full encoded VTXO to check its ancestry. |
+| Creating Lightning invoices | Read `expiresAt` as absolute Unix seconds. `bolt11Invoice` and `bolt11InvoiceForAddress` take an optional final `expirySecs` duration. |
+
+Use `decodeBolt11Invoice` to inspect an invoice without a wallet. It returns
+the payment hash, optional millisatoshis and rounded-up sats, description
+or description hash, payee public key, and creation and expiry times in
+Unix seconds. Check expiry before paying. Use the paying wallet's
+`parsePaymentRequest` for network validation.
+
+`extractTxFromPsbt` and custom wallet signing callbacks require a final
+scriptSig or witness on every input. P2WPKH, P2WSH and P2TR require a
+nonempty final witness. For P2SH, the final scriptSig must supply the
+matching redeem script. If it wraps P2WPKH or P2WSH, include the final
+witness too. The SDK checks finalization without verifying signatures.
+
+### Wallet inspection and recovery
+
+Pass a filesystem path or a local `file:` URL to both wallet constructors.
+Percent-encode literal `?` and `#` characters in URLs. `readDatadirInfo`
+returns the SQLite path, network and fingerprint without opening a migrating
+connection. `walletExists` checks for an initialized identity. Missing or
+uninitialized wallets return nil/null and false. Unreadable databases throw.
+
+Use `balanceSummary()` for spendable, needs-refresh, pending and total sats.
+Use `pendingArkoorReceives()` to distinguish missing registration from
+rejected or lost inputs. `syncPendingArkoorReceives()` and
+`syncPendingRecovery()` drive those parts of a sync separately.
+`entireWalletExitVtxos()` previews eligible inputs. Bark can omit VTXOs
+whose full records are unreadable. In that case `startExitForEntireWallet()`
+fails before starting any exits.
+`listLiveExits` and `listFinishedExits` filter the exit history and accept
+the same detail flags as `listAllExits`.
+
+### User-to-user HTLCs
+
+**Back up the wallet database.** A seed restore alone cannot find these
+contracts. Keep the preimage and full package private. Reuse of a preimage
+can expose another payment. See [Bark's recovery notes](https://gitlab.com/ark-bitcoin/bark/-/blob/lib-0.9.3/bark/src/htlc.rs).
+
+1. The recipient calls `generatePreimage()`, `paymentHashForPreimage` and
+   `deriveStoreNextKeypair()`. Share only the hash and the stored public key
+   with the payer. Agree on the amount and absolute expiry height.
+2. The payer checks `tipHeight()` and calls `createHtlc` with the amount in
+   sats, claim key, hash and absolute block height. Send **all** returned hex
+   strings to the recipient over a private channel. A payment can have
+   multiple VTXOs.
+3. The recipient uses `decodeVtxo` to verify each `htlcPolicy`, including the
+   key, hash and contract expiry. Check there is enough time to claim. The
+   VTXO's own expiry is different. Call `claimHtlc` once with the full list,
+   preimage and independently agreed `expectedAmountSats`. The SDK rejects
+   duplicates and wrong totals before Bark handles the claim. Bark can
+   skip outputs that were already refunded and claim the rest. Sum
+   `amountSats` on the returned VTXOs before crediting the full payment.
+4. Both wallets continue syncing. A failed call may already have stored an
+   action. Check `pendingHtlcSends()`, `pendingHtlcReceives()` and
+   `htlcVtxos()` before retrying. Use `vtxoEncoded` on the stored contract
+   IDs to re-export a package. `syncPendingHtlcs()` resumes actions, learns
+   the preimage after settlement and attempts refunds after expiry. The payer
+   can retrieve the preimage with `htlcPreimage`. Monitor exits if the
+   server cannot cosign. Manual unlock cannot release HTLCs.
+
+### Boarding safely
+
+Use `boardWithExpiry` for a selected amount or the whole onchain balance,
+or `boardFundingAddressWithExpiry` for an externally funded board. Both take
+an absolute block height within the server's lifetime limit.
+`legacyBoardFundingAddress` reproduces a historical address from its stored
+key index and expiry. Reserve it for recovering old boards.
+
+
+1. Call `boardFundingAddress()` once per proposed external transaction.
+   Retain the **entire** `BoardFundingAddress`, including `session`. Its
+   `BoardCosignSession` contains the ephemeral server public key and public
+   nonce in hex. Only legacy addresses omit it.
+2. Have the funding wallet build a PSBT paying the address. **Do not
+   broadcast it yet.** Pass the PSBT and unchanged record to `boardPsbt`
+   promptly. The default session lifetime is ten minutes. Until it succeeds
+   there is no signed exit transaction. Never change the transaction ID
+   after cosigning.
+3. A changed transaction or consumed session requires a new address and
+   PSBT. For prepared boards, `prepareBoard` opens the session without a
+   wallet write. After a `notAttempted` cosign failure, discard the proposal
+   and prepare again. For an uncertain outcome, check pending boards and
+   history before taking any further action. Retry a durable board only with
+   its original bytes. See [prepared boarding](#prepared-boarding-and-stored-exits-v050).
+4. Continue syncing until registration completes. The server's trust threshold
+   and watchmand processing both affect when funds become spendable.
+
+### Refresh and payment behavior
+
+A sync can now schedule a delegated refresh for each spendable VTXO. A future
+participation can appear in `pendingRoundStates()` while its inputs remain
+spendable. An earlier schedule survives a later request. Check the returned
+height and input IDs. Explicit refresh can include other due VTXOs, and
+`getVtxosToRefresh()` returns at most one participation. Bark 0.9.3 cannot
+cancel a pending delegated participation.
+
+- Use `interactiveRefreshSet` to include due VTXOs and
+  `vtxosWithinParticipationLimits` to preview a single participation.
+  `joinNextRoundRefresh` registers without waiting. Use the daemon or
+  `progressPendingRounds` to advance it. `requestDelegatedRefresh` returns
+  every covering round, with an optional height for future scheduling.
+- Call `runRefreshManager()` for automatic scheduling when the daemon is
+  off or `daemonManualSync` is true. The manual-sync daemon runs a heartbeat
+  and leaves standalone workers running. The automatic daemon takes over
+  both scheduling and mailbox processing. `shutdownRefreshManager()`
+  drains the standalone worker and publishes a final report. It leaves the
+  daemon alone. For manual control use `flushRefreshSchedule()` or
+  `flushRefreshScheduleIfDue()`. The latter returns nil/null if already current.
+- Subscribe with `refreshManager()` before starting work. `nextChange()`
+  waits for a new generation and `nextReport()` for a new published flush.
+  Updates coalesce. Call `stop()` on the subscription to end both waits.
+  This leaves the worker running. Read `latestRefreshReport()` for the
+  most recent publication. Check failures, stale rounds and unrefreshable
+  VTXOs even after a successful flush. `refreshGeneration()`,
+  `refreshFlushDue` and `vtxoRefreshScheduleFreeze()` expose scheduling state.
+
+`autoRefreshStrategy` controls early refresh. Self-signed is the default.
+Disabled still permits scheduled delegated refreshes. The inclusive
+`vtxoRefreshExpiryThreshold` rises from 144 to 216 blocks on mainnet and
+from 12 to 36 elsewhere. Review any hard-coded thresholds. The SDK makes
+`vtxoRefreshScheduleMargin`, `vtxoRefreshParticipationDelta` and
+`vtxoRefreshScheduleGrace` optional, so omitted values use Bark's network
+defaults. The margin must be at least 12 and below the threshold. Threshold
+minus margin must cover the exit margin plus schedule grace or opening fails.
+
+An incoming Ark transfer can remain pending until server registration.
+New outgoing Ark movements include `destination_vtxos` in their metadata.
+`parsePaymentRequest` also handles supported Money Badger merchant QR codes.
+Movement timestamps remain RFC 3339 strings, now in UTC. Numeric timestamps
+remain Unix seconds.
+
+The daemon resumes interrupted seed recovery during sync. Bark also persists
+delegated round outputs before sending forfeits, reconciles rounds that the
+server finished while the wallet was offline, and rejects duplicate VTXOs
+in Lightning receives.
+
+### Upstream release scope
+
+The [Bark changelog](https://gitlab.com/ark-bitcoin/bark/-/blob/lib-0.9.3/CHANGELOG.md)
+covers all three releases. Most wallet changes come from 0.9.1 and 0.9.2.
+The 0.9.3 hotfix addresses a first-TLS-connection panic in upstream binaries.
+The SDK retains flat daemon settings and the `BoardFundingAddress` name.
+Bark handles persistence, including loading old `Redelegating` rounds as
+canceled. CLI, REST and admin commands remain upstream.
 
 ## Swift
 
@@ -31,7 +203,7 @@ BOLTFFI="$PWD/target/tools/boltffi" scripts/build-sdk.sh android --release
 ./gradlew :sdk:android:publishToMavenLocal :sdk:jvm:publishToMavenLocal
 ```
 
-Use `mavenLocal()` with `io.github.niteshbalusu11:bark-bolt-ffi-android:0.13.0`,
+Use `mavenLocal()` with `io.github.niteshbalusu11:bark-bolt-ffi-android:0.14.0`,
 or the host-specific `bark-bolt-ffi-jvm-darwin-arm64` / `bark-bolt-ffi-jvm-linux-x86_64`
 artifact. Import `io.github.niteshbalusu11.bark.*`. The Maven POM supplies the
 coroutines dependency. The Android AAR embeds all three JNI ABIs and consumer
@@ -144,13 +316,10 @@ emergency fee estimate removes the obsolete `fundable` field and accepts an
 optional finite non-negative fee margin; upstream defaults to1.2. Heights remain
 unsigned32-bit at the FFI; relative block deltas above65535 return a typed error.
 
-RegTest follows Nitro master's Bitcoin/Postgres/CLN/LND/server/CLI topology, with
-this project's isolated storage and ports. It uses the user's multi-architecture
-`niteshbalusu/bark:nightly-2026-10-19` (same master commit) and latest available
-`niteshbalusu/captaind:nightly-2026-10-19` (same master commit), each pinned by digest.
-The server requires Bitcoin31, which the stack pins. Both images are pinned to the exact master revision; the older captaind tag
-lacks required recovery RPCs. The dates are registry UTC
-build dates; the Bark image was published on October 18 in America/New_York.
+RegTest uses the digest-pinned Bark CLI and captaind images from
+`nightly-2026-12-18` (`38860ed8`). Their server code matches the 0.9.3
+release. The watchmand binary comes from the checksum-pinned
+`server-0.9.3` release. Docker needs amd64 emulation on ARM hosts.
 
 Android consumers should restrict `defaultConfig.ndk.abiFilters` to
 `arm64-v8a`, `armeabi-v7a`, and `x86_64`, as the example does. This prevents a
@@ -186,9 +355,10 @@ Noah's application-level read-only check can remain as defence in depth.
 The SDK never recovers a hot rollback journal or creates a missing WAL index
 during preflight: files requiring that recovery fail before any writes. Existing
 WAL/index pairs, including zero-length WALs, are read with SQLite's read-only connection; closed WAL databases use
-an immutable connection to avoid creating sidecars. As with ordinary wallet open,
-the app must serialize opening against foreign database writers and file
-replacement.
+an immutable connection to avoid creating sidecars. Serialize inspection and
+open calls against external writers, including the last writer closing, and
+against file replacement. If the last writer closes between the file checks
+and the read, SQLite can recreate the WAL sidecars.
 
 ## Wallet balance in v0.3.0
 
@@ -266,8 +436,11 @@ Noah P1 API changes:
   `updateHistoryMetadata(movementId, patchJson)` accepts a JSON object up to
   16KiB in UTF-8 and delegates merging to Bark.
 - `OnchainWallet.isMine(address)` checks ownership. `drain(address, feeRateSatPerVb?)`
-  uses BDK's actual drain and returns its txid; omit the sat/vB rate for the
-  chain's regular rate. Drain validates the configured address network;
+  drains through BDK and returns the txid. Omit the sat/vB rate to use
+  the regular estimate. Both this path and `feeRates()` fetch fresh estimates
+  when the cache expires. If the backend has no estimate, they use
+  `fallbackFeeRate` or Bark's network default. Drain validates the
+  configured address network.
   `isMine` accepts any valid address network and queries its script, as in Nitro. Custom
   callback backends support ownership via scriptPubkey but have no configured
   network and do not implement `drain`.
@@ -356,36 +529,55 @@ funding output**, so the Ark balance receives `netSats = grossSats - arkFeeSats`
 `onchainFeeSats` is paid in addition for a fixed amount, or deducted from the
 eligible onchain balance for `DrainAll`. The fee and `vsize` come from the signed
 funding transaction, including every selected input. No key, movement, checkpoint
-or transaction is stored during preparation. No server cosign is requested until
-submission. The optional resulting VTXO IDs are therefore returned at submission.
+or transaction is stored during preparation. If the server advertises new
+board terms, call `reconnectServer()` and prepare again. The funding script
+needs an ephemeral key from a short-lived server session. A preview can
+therefore use a session even if coin selection fails. The server signs at
+submission, when the SDK returns the resulting VTXO IDs.
 
-`submitPreparedBoard(id)` validates inputs/board parameters and submits the exact
-PSBT through Bark's normal cosigning and durable board action. Its `BoardResult`
-contains the txid, VTXO IDs, and an explicit exact-byte broadcast attempt's
-`accepted` / `failed(reason)` / `notAttempted(reason)` outcome. Bark can also try
-broadcasting during acceptance; `failed` describes the explicit final attempt,
-and is never proof the transaction was not received. Pending boards may be retried
-by sync. `notAttempted` means board setup failed before Bark's initial broadcast.
-Retrying a submitted process-local ID does not create another board/movement.
-If the funding-cache write fails after Bark acceptance, `failed` explicitly says
-so, and its inputs stay locked. Retry submission to record those same bytes
-before discarding; discard returns `persistence` until that succeeds.
+`submitPreparedBoard(id)` validates the inputs and board parameters, then
+submits the exact PSBT through Bark's durable board action. Its `BoardResult`
+contains the txid, VTXO IDs and a broadcast outcome.
+
+- `accepted` means the chain source saw the funding transaction in the
+  mempool or a block.
+- `failed(reason)` means funding was still absent when checked or the local
+  funding cache write failed. You can see this outcome without a backend
+  rejection if another sync is handling the same board and Bark skips the
+  attempt. Check `transactionStatus(txid)` before retrying.
+- `notAttempted(reason)` means setup failed before Bark's initial broadcast.
+- For `uncertain(reason)`, sync and inspect pending boards and history.
+
+Retrying a submitted ID never creates a second movement. The SDK checks
+inputs first. A competing spend or missing parent can cause
+`preparedInputsUnavailable` before the deadline check. If funding is absent,
+the SDK returns `preparedBoardChanged` once the tip plus `vtxoExitMargin`
+reaches expiry or the board is no longer pending. Otherwise, a retry for
+missing funding runs Bark's pending board sync, which can advance other boards.
+A rollback cannot revive a failed board. Sync to let Bark finish the failed
+board, then discard its ID to release any remaining unspent inputs.
+
+Sync or retry the same ID to record published funding, even after the
+deadline. Until then, discard reports `persistence`. Reopening the same
+Ark directory with a retained onchain wallet recognizes the original
+proposal's reservation and still rejects unrelated input locks.
+
 BDK `boardPsbt` submissions that overlap a pending board are also refused with
 `preparedInputsUnavailable`. Resume accepted boards with sync (or retry their
 prepared ID while it is alive); discard cannot replace a durable board. The
 external-PSBT replacement workflow requires a separate reservation-aware API.
-`discardPreparedBoard(id)` only releases unsubmitted inputs; after acceptance it
-forgets the ID and does not cancel Bark's durable board. Other handles for the
-same onchain database share reservations. Preparation requires a BDK onchain
-wallet; callback wallets return `unsupportedOperation`. A wallet created offline
-must sync once to pin both server identity keys before preparation; preparation
-otherwise returns `unsupportedOperation` without writing those keys.
+`discardPreparedBoard(id)` releases unsubmitted or failed reservations.
+For recorded funding it forgets the ID and leaves Bark's durable board intact.
+Other handles for the same onchain database share reservations.
+Preparation requires a BDK onchain wallet. Callback wallets return
+`unsupportedOperation`. A wallet created offline must sync once to pin both
+server identity keys before preparation. Otherwise preparation returns
+`unsupportedOperation` without writing those keys.
 
-Additional typed errors: `belowMinimumBoardAmount`, `tooManyInputs`, and
-`preparedBoardChanged` (expired or changed parameters). An input spent elsewhere
-is rejected with `preparedInputsUnavailable`. Discard and prepare again after
-an input or parameter change. IDs remain process-local, including across app
-restarts; this API does not provide durable client operation keys.
+Preparation can also return `belowMinimumBoardAmount` or `tooManyInputs`.
+If inputs or parameters change before submission, discard the proposal
+and prepare again. Prepared IDs expire on process restart. Use
+`pendingBoards()` and history to find previously submitted boards.
 
 `Wallet.transactionStatus(txid)` and BDK `OnchainWallet.transactionStatus(txid)`
 query the configured chain source without wallet sync. They return `notFound`,
@@ -505,8 +697,8 @@ Breaking. Externally funded boards keep Bark's `BoardFundingAddress` instead of
 a key index and expiry height:
 
 ```swift
-let funding = try await wallet.boardFundingAddress()   // persist it, fund it now
-// ... another wallet builds `psbt` paying funding.address ...
+let funding = try await wallet.boardFundingAddress()   // keep the full record
+// Another wallet builds the PSBT without broadcasting it.
 let board = try await wallet.boardPsbt(psbtBase64: psbt, funding: funding)
 ```
 
@@ -515,7 +707,7 @@ val funding = wallet.boardFundingAddress()
 val board = wallet.boardPsbt(psbt, funding)
 ```
 
-A funding address handed out by an older SDK can be rebuilt as
+Only for a legacy board created before the 0.9.3 migration, reconstruct the record as
 `BoardFundingAddress(address, userPubkey: peekPublicKey(keypairIndex), expiryHeight)`.
 `boardPsbt` refuses one with `vtxoExitMargin` plus the server's required board
 confirmations or fewer blocks left, so board outstanding funding addresses

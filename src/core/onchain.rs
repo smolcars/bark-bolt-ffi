@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Weak};
 use tokio::sync::RwLock;
 
-use bark::chain::{ChainSource, ChainSourceSpec};
+use bark::chain::{CachedChainSource, ChainSource, ChainSourceSpec};
 use bark::onchain::bdk_wallet::{self, chain::ChainPosition};
 use bark::onchain::{OnchainWallet as BarkOnchainWallet, OnchainWalletTrait};
 use bark::persist::BarkPersister;
@@ -26,7 +26,8 @@ use crate::Network;
 /// on top of the core inner `bark::Wallet`.
 pub struct OnchainWallet {
     wallet: Arc<RwLock<WalletState>>,
-    chain: Arc<ChainSource>,
+    chain: Arc<CachedChainSource>,
+    fallback_fee: Option<bitcoin::FeeRate>,
     /// Same server as `chain`, for [`Self::sync`] and [`Self::initial_scan`]; `None` on bitcoind.
     esplora: Option<esplora_client::AsyncClient>,
     /// For [`Self::send`]; neither the bdk wallet nor the trait exposes one.
@@ -121,15 +122,11 @@ impl OnchainWallet {
             }
         } else if let Some(url) = config.esplora_address {
             info!("[ONCHAIN] Using Esplora at {}", url);
-            // The URL normalisation bark's `ChainSource::new` applies.
-            let trimmed = url.trim();
-            let base = if trimmed.contains("://") {
-                trimmed.to_owned()
-            } else {
-                format!("https://{trimmed}")
-            };
+            // Match Bark's ChainSource URL and request timeout for BDK scans.
+            let base = bark::url_with_default_https_scheme(&url);
             esplora = Some(
                 esplora_client::Builder::new(base.strip_suffix('/').unwrap_or(&base))
+                    .timeout(60)
                     .build_async()
                     .context("Failed to create esplora client")?,
             );
@@ -141,15 +138,21 @@ impl OnchainWallet {
             .into());
         };
 
-        let chain = Arc::new(
-            ChainSource::new(chain_spec, network, None)
+        let fallback_fee = config
+            .fallback_fee_rate
+            .map(bitcoin::FeeRate::from_sat_per_kwu)
+            .or_else(|| bark::Config::network_default(network).fallback_fee_rate);
+        let chain = Arc::new(CachedChainSource::new(
+            ChainSource::new(chain_spec, network)
                 .await
                 .context("Failed to create chain source")?,
-        );
+            fallback_fee,
+        ));
 
         Ok(Self {
             wallet,
             chain,
+            fallback_fee,
             esplora,
             network,
         })
@@ -237,7 +240,10 @@ impl OnchainWallet {
             // Only the first submission: an evicted, already-recorded tx must stay rebroadcastable.
             if prepared_confirmed_only && !was_recorded {
                 for input in &transaction.input {
-                    let status = self.chain.tx_status(input.previous_output.txid).await?;
+                    let status = self
+                        .chain
+                        .refresh_tx_status(input.previous_output.txid)
+                        .await?;
                     if !matches!(status, bark_bitcoin_ext::TxStatus::Confirmed(_)) {
                         return Err(BarkError::typed(
                             BarkErrorCode::PreparedInputsUnavailable,
@@ -303,7 +309,7 @@ impl OnchainWallet {
     ) -> Result<types::TransactionStatus, BarkError> {
         Ok(self
             .chain
-            .tx_status(txid.parse().context("invalid transaction id")?)
+            .refresh_tx_status(txid.parse().context("invalid transaction id")?)
             .await?
             .into())
     }
@@ -527,7 +533,7 @@ impl OnchainWallet {
             Some(rate) => {
                 bitcoin::FeeRate::from_sat_per_vb(rate).context("invalid fee rate in sat/vB")?
             }
-            None => self.chain.fee_rates().await.regular,
+            None => self.network_fee_rates().await?.regular,
         };
         let txid = self
             .wallet
@@ -558,9 +564,16 @@ impl OnchainWallet {
         Ok(height.into())
     }
 
-    /// Cached network fee-rate estimates from the wallet's chain source.
+    // The BDK handle has its own cache. Bark's regular wallet sync updates
+    // a different one. The chain source applies its TTL and retries failed fetches.
+    async fn network_fee_rates(&self) -> Result<bark::chain::FeeRates, BarkError> {
+        self.chain.update_fee_rates(self.fallback_fee).await?;
+        Ok(self.chain.fee_rates().await)
+    }
+
+    /// Network estimates, refreshed when Bark's cache expires.
     pub async fn fee_rates(&self) -> Result<types::FeeRates, BarkError> {
-        Ok(self.chain.fee_rates().await.into())
+        Ok(self.network_fee_rates().await?.into())
     }
 
     /// Every wallet transaction with fee, balance change, confirmation and
@@ -637,6 +650,8 @@ mod tests {
                         bitcoin::constants::genesis_block(bitcoin::Network::Regtest).block_hash();
                     let (status, body) = if path == "/block-height/0" {
                         ("200 OK", genesis.to_string())
+                    } else if path == "/fee-estimates" {
+                        ("200 OK", r#"{"1":9.0,"3":4.0,"6":2.0}"#.to_owned())
                     } else if path == "/blocks" {
                         if !stalled.swap(true, Ordering::SeqCst) {
                             entered_tx.send(()).unwrap();
@@ -733,7 +748,7 @@ mod tests {
         let registration =
             crate::backup::register_live_database(&directory.path().join("db.sqlite")).unwrap();
         let config: Config = serde_json::from_value(serde_json::json!({
-            "server_address": "http://127.0.0.1:1", "esplora_address": esplora.url,
+            "server_address": "http://127.0.0.1:1", "esplora_address": esplora.url, "fallback_fee_rate": 10_000,
         }))
         .unwrap();
         let mnemonic = crate::generate_mnemonic().unwrap();
@@ -742,6 +757,56 @@ mod tests {
                 .await
                 .unwrap();
         (Arc::new(onchain), db, directory)
+    }
+
+    #[test]
+    fn backend_fee_estimates_replace_the_configured_fallback() {
+        crate::ffi::runtime::TOKIO_RT.block_on(async {
+            let esplora = stub_esplora(vec![]);
+            let (onchain, _db, _directory) = open_wallet(&esplora).await;
+            let rates = onchain.fee_rates().await.unwrap();
+            assert_eq!(rates.regular_sat_per_kwu, 1_000);
+            assert_eq!(rates.fast_sat_per_kwu, 2_250);
+            assert_eq!(rates.slow_sat_per_kwu, 500);
+        });
+    }
+
+    #[test]
+    fn drain_uses_fresh_regular_rate_unless_overridden() {
+        crate::ffi::runtime::TOKIO_RT.block_on(async {
+            for (rate, expected_sat_per_vb) in [(None, 4), (Some(7), 7)] {
+                let block = bitcoin::BlockHash::from_byte_array([1; 32]);
+                let esplora = stub_esplora(vec![(1, block)]);
+                esplora.release.send(()).unwrap();
+                let (onchain, _db, _directory) = open_wallet(&esplora).await;
+                let script = parse_address(
+                    &onchain.new_address().await.unwrap(),
+                    bitcoin::Network::Regtest,
+                )
+                .unwrap()
+                .script_pubkey();
+                serve_payment(&esplora, &script, block);
+                onchain.sync().await.unwrap();
+                let target = onchain.new_address().await.unwrap();
+                let txid = onchain.drain(target, rate).await.unwrap();
+                let sent = onchain
+                    .transactions()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|tx| tx.txid == txid)
+                    .unwrap();
+                let tx: bitcoin::Transaction =
+                    bitcoin::consensus::encode::deserialize_hex(&sent.tx_hex).unwrap();
+                let fee = sent.onchain_fee_sats.unwrap();
+                // BDK allows for a maximum-sized input signature.
+                let expected = tx.vsize() as u64 * expected_sat_per_vb;
+                assert!(
+                    fee.abs_diff(expected) <= expected_sat_per_vb,
+                    "fee {fee}, expected {expected}"
+                );
+            }
+        });
     }
 
     #[test]

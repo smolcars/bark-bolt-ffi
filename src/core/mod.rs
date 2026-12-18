@@ -1,3 +1,4 @@
+pub(crate) mod htlc;
 pub mod notification;
 pub mod onchain;
 mod prepared_board;
@@ -7,6 +8,51 @@ pub mod wallet;
 use anyhow::Context;
 
 use crate::error::BarkError;
+
+/// A final field can be present but empty. Check the required unlocking
+/// data for known scripts without attempting to verify signatures. Use the
+/// original funding information when a signer strips the PSBT metadata.
+pub(crate) fn ensure_psbt_finalized(
+    signed: &bitcoin::Psbt,
+    original: &bitcoin::Psbt,
+) -> anyhow::Result<()> {
+    let funding = original
+        .iter_funding_utxos()
+        .zip(signed.iter_funding_utxos());
+    for (index, (input, (prior, current))) in signed.inputs.iter().zip(funding).enumerate() {
+        let sig = input.final_script_sig.as_ref();
+        let witness = input.final_script_witness.as_ref();
+        let has_witness = witness.is_some_and(|w| !w.is_empty());
+        let finalized = match prior.or(current).map(|out| &out.script_pubkey) {
+            Ok(script) if script.is_p2wpkh() || script.is_p2wsh() || script.is_p2tr() => {
+                has_witness
+            }
+            Ok(script) if script.is_p2sh() => {
+                // Finalizers can clear PSBT_IN_REDEEM_SCRIPT. The last push
+                // must still reveal the redeem script committed by the UTXO.
+                let last = sig.and_then(|s| s.instructions().last());
+                if let Some(Ok(bitcoin::script::Instruction::PushBytes(bytes))) = last {
+                    let redeem = bitcoin::Script::from_bytes(bytes.as_bytes());
+                    redeem.to_p2sh() == *script
+                        && (has_witness || !(redeem.is_p2wpkh() || redeem.is_p2wsh()))
+                } else {
+                    false
+                }
+            }
+            Ok(script) if script.is_p2pkh() || script.is_p2pk() => {
+                sig.is_some_and(|s| !s.is_empty())
+            }
+            // Other scripts, including bare OP_TRUE and anchors, can require
+            // no unlocking data. Keep Bark's explicit final-marker rule.
+            _ => sig.is_some() || witness.is_some(),
+        };
+        anyhow::ensure!(
+            finalized,
+            "PSBT is not finalized: input {index} lacks a required final scriptSig or witness"
+        );
+    }
+    Ok(())
+}
 
 /// Parse a Bitcoin address and require it to belong to `network`.
 ///

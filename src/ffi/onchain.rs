@@ -52,6 +52,7 @@ impl OnchainWallet {
         datadir: String,
     ) -> Result<Self, BarkError> {
         run_async(async move {
+            let datadir = crate::ffi::db::resolve_datadir(datadir)?;
             let db = open_sqlite_db(&datadir)?;
             let registration =
                 crate::backup::register_live_database(&crate::ffi::db::sqlite_path(&datadir))?;
@@ -72,6 +73,7 @@ impl OnchainWallet {
         datadir: String,
     ) -> Result<Self, BarkError> {
         run_async(async move {
+            let datadir = crate::ffi::db::resolve_datadir(datadir)?;
             crate::ffi::db::validate_existing_wallet(&datadir, network, &mnemonic)?;
             Self::default(network, mnemonic, config, datadir).await
         })

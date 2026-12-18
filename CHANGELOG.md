@@ -6,6 +6,38 @@ Names use the Rust spelling: Swift lowercases the first letter
 SCREAMING_SNAKE enum constants (`BarkErrorCode.EXIT_NON_STANDARD_VTXO`) and
 class names for variants (`BroadcastOutcome.Uncertain`).
 
+## 0.14.0
+
+Bark moves from 0.9.0 to 0.9.3 (`cc63468c`). Rebuild both native SDKs and check
+server compatibility before boarding. See the
+[migration guide](docs/migration.md#bark-093-v0140).
+
+- **Breaking changes** include replacing `refresh_server` with `reconnect_server` and
+  `maintenance_delegated` with the delegated strategy plus `maintenance`.
+  Remove `server_access_token`. Handle typed `RoundStatus` and
+  `MaintenanceRefresh` results in place of debug strings.
+- Boards carry a one-use cosign session. Submit the unchanged funding record
+  to `board_psbt` before broadcast. Existing pending boards use legacy recovery.
+- Support user-to-user HTLCs, including full package export, checked claims,
+  preimage lookup, recovery of pending actions and refunds after expiry.
+  `Vtxo.user_pubkey` is optional. Inspect `htlc_policy` for two-user outputs.
+  **Seed recovery cannot restore these contracts.** Keep a wallet backup.
+- Preview refresh inputs, join a round, inspect all delegated participations
+  and observe typed schedule reports with or without the daemon. Sync can
+  register future delegated refreshes even with early refresh disabled.
+- Add pending arkoor receive progress, recovery sync, balance summary,
+  exit filtering, explicit board expiries and read-only wallet inspection.
+  Local file URLs are accepted for wallet directories.
+- Expose Lightning invoice expiry, custom expiry on both invoice helpers,
+  `lightning_send_movement_id`, offline BOLT11 decoding, server limits and a
+  terms link.
+- PSBT extraction and custom wallet signing reject unfinished inputs.
+  Prepared boards only publish missing funding before the exit margin.
+  Onchain fee reads and drains without a fee override refresh backend
+  estimates when Bark's cache expires.
+- RegTest runs watchmand alongside captaind. Explicit chain checks, boarding
+  and exit sync fetch fresh state across rapid block changes.
+
 ## 0.13.0
 
 Bark stays at lib-0.9.0 (`bee6aeae`). Databases stay compatible.

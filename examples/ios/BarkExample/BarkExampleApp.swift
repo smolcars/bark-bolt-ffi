@@ -86,7 +86,7 @@ struct WalletView: View {
                     Section("Board & maintain") {
                         LabeledContent("Board amount in sats") { TextField("Board amount in sats", text: $boardAmount).keyboardType(.numberPad) }
                         Button("Board to Ark") { model.perform { _ = try await model.wallet!.boardAmount(amountSats: model.amount(boardAmount)); model.status = "Board submitted. Mine a block, then sync." } }.accessibilityIdentifier("board-wallet")
-                        Button("Refresh VTXOs") { model.perform { let ids = try await model.wallet!.spendableVtxos().map(\.id); _ = try await model.wallet!.refreshVtxos(vtxoIds: ids) } }
+                        Button("Refresh VTXOs") { model.perform { try await model.refresh() } }
                         Button("Offboard all to onchain address") { model.perform { _ = try await model.wallet!.offboardAll(bitcoinAddress: model.onchainAddress) } }
                         Button("Presign emergency exit") { model.perform { try await model.presignExit() } }.accessibilityIdentifier("presign-exit")
                         if !model.presignedExit.isEmpty { address("Presigned exit plan", model.presignedExit) }

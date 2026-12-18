@@ -1,3 +1,6 @@
+#[path = "support/board.rs"]
+mod board;
+
 use bark_bolt_ffi::wallet::WalletOpenArgs;
 use bark_bolt_ffi::{
     generate_mnemonic, BarkErrorCode, Bolt11InvoiceOptions, Config, Network, OnchainWallet,
@@ -76,7 +79,7 @@ fn live_whole_wallet_exit_estimate_skips_dust_vtxo() {
         onchain.sync().await.unwrap();
         sender.board_amount(100_000).await.unwrap();
         regtest(&["generate", "6"]);
-        sender.sync().await.unwrap();
+        board::sync_until_registered(&sender).await;
         let address = recipient.new_address().await.unwrap();
         sender
             .send_arkoor_payment(address.clone(), 20_000)
@@ -170,7 +173,7 @@ fn live_presigned_exit_plan_broadcasts_and_confirms() {
         onchain.sync().await.unwrap();
         sender.board_amount(300_000).await.unwrap();
         regtest(&["generate", "6"]);
-        sender.sync().await.unwrap();
+        board::sync_until_registered(&sender).await;
 
         let recipient = Wallet::open(
             Network::Regtest,

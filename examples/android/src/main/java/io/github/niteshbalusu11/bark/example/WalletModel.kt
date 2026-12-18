@@ -105,7 +105,16 @@ class WalletModel(application: Application) : AndroidViewModel(application) {
         return plan to remaining
     }
     suspend fun claim() { checkNotNull(wallet).tryClaimAllLightningReceives(true) }
-    suspend fun refresh() { val ark = checkNotNull(wallet); ark.refreshVtxos(ark.spendableVtxos().map { it.id }) }
+    suspend fun refresh(): String {
+        val ark = checkNotNull(wallet)
+        return when (val round = ark.refreshVtxos(ark.spendableVtxos().map { it.id })) {
+            is RoundStatus.Confirmed -> round.fundingTxid
+            is RoundStatus.Unconfirmed -> round.fundingTxid
+            is RoundStatus.Failed -> error(round.error)
+            RoundStatus.Canceled -> error("Refresh canceled.")
+            RoundStatus.Pending, null -> ""
+        }
+    }
     suspend fun offboard() { checkNotNull(wallet).offboardAll(onchainAddress) }
     suspend fun startExit() { checkNotNull(wallet).startExitForEntireWallet() }
     suspend fun progressExit() { checkNotNull(wallet).progressExits(null) }
@@ -133,7 +142,7 @@ class WalletModel(application: Application) : AndroidViewModel(application) {
                 "send" -> send(destination, sats.toString())
                 "invoice" -> { val invoice = ark.bolt11InvoiceWith(sats, Bolt11InvoiceOptions(description = "SDK RegTest", expirySecs = 3600u)); result.put("invoice", invoice.invoice).put("paymentHash", invoice.paymentHash) }
                 "claim" -> claim()
-                "refresh" -> result.put("txid", ark.refreshVtxos(ark.spendableVtxos().map { it.id }) ?: "")
+                "refresh" -> result.put("txid", refresh())
                 "offboard" -> result.put("txid", ark.offboardVtxos(ark.spendableVtxos().take(1).map { it.id }, destination).txid)
                 "estimate" -> {
                     val estimate = ark.estimateEmergencyExitFee(emptyList(), 1u, onchainAddress)

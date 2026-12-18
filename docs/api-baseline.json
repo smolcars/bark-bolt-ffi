@@ -43,14 +43,6 @@
     },
     {
       "owner": "Wallet",
-      "name": "maintenance_delegated",
-      "async": true,
-      "signature": "pub async fn maintenance_delegated(&self) -> Result<(), Error>",
-      "source": "src/muniffi/wallet.rs",
-      "line": 165
-    },
-    {
-      "owner": "Wallet",
       "name": "new_address",
       "async": true,
       "signature": "pub async fn new_address(&self) -> Result<String, Error>",
@@ -211,6 +203,14 @@
     },
     {
       "owner": "Wallet",
+      "name": "lightning_send_movement_id",
+      "async": true,
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn lightning_send_movement_id( &self, payment_hash: String, ) -> Result<Option<u32>, BarkError>",
+      "line": 456
+    },
+    {
+      "owner": "Wallet",
       "name": "is_invoice_paid",
       "async": true,
       "signature": "pub async fn is_invoice_paid(&self, payment_hash: String) -> Result<bool, Error>",
@@ -245,24 +245,25 @@
       "owner": "Wallet",
       "name": "bolt11_invoice",
       "async": true,
-      "signature": "pub async fn bolt11_invoice( &self, amount_sats: u64, description: Option<String>, token: Option<String>, ) -> Result<types::LightningInvoice, Error>",
-      "source": "src/muniffi/wallet.rs",
-      "line": 400
+      "signature": "pub async fn bolt11_invoice( &self, amount_sats: u64, description: Option<String>, token: Option<String>, expiry_secs: Option<u32>, ) -> Result<types::LightningInvoice, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 497
     },
     {
       "owner": "Wallet",
       "name": "bolt11_invoice_for_address",
       "async": true,
-      "signature": "pub async fn bolt11_invoice_for_address( &self, amount_sats: u64, claim_destination: String, description: Option<String>, token: Option<String>, ) -> Result<types::LightningInvoice, Error>",
-      "source": "src/muniffi/wallet.rs",
-      "line": 425
+      "signature": "pub async fn bolt11_invoice_for_address( &self, amount_sats: u64, claim_destination: String, description: Option<String>, token: Option<String>, expiry_secs: Option<u32>, ) -> Result<types::LightningInvoice, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 525
     },
     {
       "owner": "Wallet",
       "name": "bolt11_invoice_with",
       "async": true,
       "signature": "pub async fn bolt11_invoice_with( &self, amount_sats: u64, options: types::Bolt11InvoiceOptions, ) -> Result<types::LightningInvoice, BarkError>",
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "line": 549
     },
     {
       "owner": "Wallet",
@@ -364,17 +365,17 @@
       "owner": "Wallet",
       "name": "refresh_vtxos",
       "async": true,
-      "signature": "pub async fn refresh_vtxos(&self, vtxo_ids: Vec<String>) -> Result<Option<String>, Error>",
-      "source": "src/muniffi/wallet.rs",
-      "line": 557
+      "signature": "pub async fn refresh_vtxos( &self, vtxo_ids: Vec<String>, ) -> Result<Option<types::RoundStatus>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1024
     },
     {
       "owner": "Wallet",
       "name": "maintenance_refresh",
       "async": true,
-      "signature": "pub async fn maintenance_refresh(&self) -> Result<Option<String>, Error>",
-      "source": "src/muniffi/wallet.rs",
-      "line": 562
+      "signature": "pub async fn maintenance_refresh( &self, ) -> Result<Option<types::MaintenanceRefresh>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1032
     },
     {
       "owner": "Wallet",
@@ -405,7 +406,8 @@
       "name": "trust_and_adopt_server_vtxo_status",
       "async": true,
       "signature": "pub async fn trust_and_adopt_server_vtxo_status( &self, vtxo_id: String, ) -> Result<Option<types::ServerStatusAdoption>, BarkError>",
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "line": 1097
     },
     {
       "owner": "Wallet",
@@ -588,21 +590,24 @@
       "name": "pending_recovery",
       "async": true,
       "signature": "pub async fn pending_recovery(&self) -> Result<Option<types::RecoveryReport>, BarkError>",
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "line": 1131
     },
     {
       "owner": "Wallet",
       "name": "presign_emergency_exit",
       "async": true,
       "signature": "pub async fn presign_emergency_exit( &self, vtxo_ids: Vec<String>, fee_rate_sat_per_vb: Option<u64>, ) -> Result<types::PresignedExits, BarkError>",
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "line": 1420
     },
     {
       "owner": "Wallet",
       "name": "remaining_exit_transactions",
       "async": true,
       "signature": "pub async fn remaining_exit_transactions( &self, vtxo_ids: Vec<String>, ) -> Result<types::RemainingExitTransactions, BarkError>",
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "line": 1436
     },
     {
       "owner": "Wallet",
@@ -710,11 +715,11 @@
     },
     {
       "owner": "Wallet",
-      "name": "refresh_server",
+      "name": "reconnect_server",
       "async": true,
-      "signature": "pub async fn refresh_server(&self) -> Result<(), Error>",
-      "source": "src/muniffi/wallet.rs",
-      "line": 871
+      "signature": "pub async fn reconnect_server(&self) -> Result<(), BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1551
     },
     {
       "owner": "Wallet",
@@ -1098,7 +1103,7 @@
       "async": true,
       "signature": "pub async fn peek_public_key(&self, index: u32) -> Result<String, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 181
+      "line": 204
     },
     {
       "owner": "Wallet",
@@ -1106,7 +1111,7 @@
       "async": true,
       "signature": "pub async fn derive_store_next_keypair(&self) -> Result<types::StoredPublicKey, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 194
+      "line": 217
     },
     {
       "owner": "Wallet",
@@ -1114,7 +1119,7 @@
       "async": true,
       "signature": "pub async fn sign_message(&self, message: String, index: u32) -> Result<String, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 206
+      "line": 229
     },
     {
       "owner": "Wallet",
@@ -1122,7 +1127,7 @@
       "async": true,
       "signature": "pub async fn create_snapshot( &self, destination_path: String, ) -> Result<crate::WalletSnapshotInfo, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 1083
+      "line": 1759
     },
     {
       "owner": "Wallet",
@@ -1130,7 +1135,7 @@
       "async": false,
       "signature": "pub fn state_changes(&self) -> Result<crate::StateChangeSubscription, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 1077
+      "line": 1753
     },
     {
       "owner": "StateChangeSubscription",
@@ -1186,7 +1191,7 @@
       "async": true,
       "signature": "pub async fn update_history_metadata( &self, movement_id: u32, patch_json: String, ) -> Result<(), BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 571
+      "line": 848
     },
     {
       "owner": "Wallet",
@@ -1194,7 +1199,7 @@
       "async": true,
       "signature": "pub async fn dangerous_drop_vtxo(&self, id: String) -> Result<(), BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 581
+      "line": 858
     },
     {
       "owner": "Wallet",
@@ -1202,7 +1207,7 @@
       "async": true,
       "signature": "pub async fn sync_pending_rounds(&self) -> Result<Vec<types::PendingRoundStatus>, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 891
+      "line": 1526
     },
     {
       "owner": "Wallet",
@@ -1210,7 +1215,7 @@
       "async": false,
       "signature": "pub fn mailbox_authorization_at( &self, authorization_expiry: i64, ) -> Result<types::MailboxAuthorization, BarkError>",
       "source": "src/ffi/wallet.rs",
-      "line": 960
+      "line": 1596
     },
     {
       "owner": "OnchainWallet",
@@ -1257,31 +1262,41 @@
       "owner": "Wallet",
       "name": "prepare_board",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn prepare_board( &self, amount: types::OnchainSendAmount, fee_rate_sat_per_vb: u64, confirmed_only: bool, excluded_outpoints: Option<Vec<types::OutPoint>>, ) -> Result<types::PreparedBoard, BarkError>",
+      "line": 1178
     },
     {
       "owner": "Wallet",
       "name": "submit_prepared_board",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn submit_prepared_board(&self, id: String) -> Result<types::BoardResult, BarkError>",
+      "line": 1205
     },
     {
       "owner": "Wallet",
       "name": "discard_prepared_board",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn discard_prepared_board(&self, id: String) -> Result<(), BarkError>",
+      "line": 1211
     },
     {
       "owner": "Wallet",
       "name": "transaction_status",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn transaction_status( &self, txid: String, ) -> Result<types::TransactionStatus, BarkError>",
+      "line": 1216
     },
     {
       "owner": "Wallet",
       "name": "list_all_exits",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn list_all_exits( &self, include_history: bool, include_transactions: bool, ) -> Result<Vec<types::ExitTransactionStatus>, BarkError>",
+      "line": 1260
     },
     {
       "owner": "OnchainWallet",
@@ -1293,37 +1308,369 @@
       "owner": "Wallet",
       "name": "parse_payment_request",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn parse_payment_request( &self, input: String, ) -> Result<types::PaymentRequest, BarkError>",
+      "line": 771
     },
     {
       "owner": "Wallet",
       "name": "estimate_payment_fee",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn estimate_payment_fee( &self, method: types::PaymentMethod, amount_sats: u64, ) -> Result<types::FeeEstimate, BarkError>",
+      "line": 780
     },
     {
       "owner": "Wallet",
       "name": "estimate_payment_fees",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn estimate_payment_fees( &self, request: types::PaymentRequest, amount_sats: Option<u64>, ) -> Result<Vec<types::PaymentMethodFee>, BarkError>",
+      "line": 791
     },
     {
       "owner": "Wallet",
       "name": "send_payment",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn send_payment( &self, method: types::PaymentMethod, amount_sats: Option<u64>, comment: Option<String>, options: Option<types::LightningSendOptions>, ) -> Result<types::PaymentResult, BarkError>",
+      "line": 807
     },
     {
       "owner": "Wallet",
       "name": "bip321_uri",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn bip321_uri( &self, options: Option<types::Bip321UriOptions>, ) -> Result<types::Bip321Uri, BarkError>",
+      "line": 824
     },
     {
       "owner": "Wallet",
       "name": "debug_info",
       "async": true,
-      "source": "src/ffi/wallet.rs"
+      "source": "src/ffi/wallet.rs",
+      "signature": "pub async fn debug_info(&self) -> Result<types::DebugInfo, BarkError>",
+      "line": 834
+    },
+    {
+      "owner": "Wallet",
+      "name": "balance_summary",
+      "async": true,
+      "signature": "pub async fn balance_summary(&self) -> Result<types::BalanceSummary, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 268
+    },
+    {
+      "owner": "Wallet",
+      "name": "create_htlc",
+      "async": true,
+      "signature": "pub async fn create_htlc( &self, amount_sats: u64, claim_pubkey: String, payment_hash: String, expiry_height: u32, ) -> Result<Vec<String>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 617
+    },
+    {
+      "owner": "Wallet",
+      "name": "claim_htlc",
+      "async": true,
+      "signature": "pub async fn claim_htlc( &self, encoded_vtxos: Vec<String>, preimage: String, expected_amount_sats: u64, ) -> Result<Vec<types::Vtxo>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 634
+    },
+    {
+      "owner": "Wallet",
+      "name": "htlc_preimage",
+      "async": true,
+      "signature": "pub async fn htlc_preimage(&self, payment_hash: String) -> Result<Option<String>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 648
+    },
+    {
+      "owner": "Wallet",
+      "name": "htlc_vtxos",
+      "async": true,
+      "signature": "pub async fn htlc_vtxos(&self) -> Result<Vec<types::Vtxo>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 660
+    },
+    {
+      "owner": "Wallet",
+      "name": "pending_htlc_sends",
+      "async": true,
+      "signature": "pub async fn pending_htlc_sends(&self) -> Result<Vec<types::PendingHtlcSend>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 673
+    },
+    {
+      "owner": "Wallet",
+      "name": "pending_htlc_receives",
+      "async": true,
+      "signature": "pub async fn pending_htlc_receives(&self) -> Result<Vec<types::PendingHtlcReceive>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 686
+    },
+    {
+      "owner": "Wallet",
+      "name": "sync_pending_htlcs",
+      "async": true,
+      "signature": "pub async fn sync_pending_htlcs(&self) -> Result<(), BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 701
+    },
+    {
+      "owner": "Wallet",
+      "name": "pending_arkoor_receives",
+      "async": true,
+      "signature": "pub async fn pending_arkoor_receives( &self, ) -> Result<Vec<types::PendingArkoorReceive>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 709
+    },
+    {
+      "owner": "Wallet",
+      "name": "sync_pending_arkoor_receives",
+      "async": true,
+      "signature": "pub async fn sync_pending_arkoor_receives(&self) -> Result<(), BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 724
+    },
+    {
+      "owner": "Wallet",
+      "name": "interactive_refresh_set",
+      "async": true,
+      "signature": "pub async fn interactive_refresh_set( &self, vtxo_ids: Vec<String>, ) -> Result<Vec<String>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 885
+    },
+    {
+      "owner": "Wallet",
+      "name": "vtxos_within_participation_limits",
+      "async": true,
+      "signature": "pub async fn vtxos_within_participation_limits( &self, vtxo_ids: Vec<String>, ) -> Result<Vec<String>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 899
+    },
+    {
+      "owner": "Wallet",
+      "name": "join_next_round_refresh",
+      "async": true,
+      "signature": "pub async fn join_next_round_refresh( &self, vtxo_ids: Vec<String>, ) -> Result<Option<types::RoundState>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 914
+    },
+    {
+      "owner": "Wallet",
+      "name": "request_delegated_refresh",
+      "async": true,
+      "signature": "pub async fn request_delegated_refresh( &self, vtxo_ids: Vec<String>, scheduled_height: Option<u32>, ) -> Result<Vec<types::RoundState>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 930
+    },
+    {
+      "owner": "Wallet",
+      "name": "refresh_manager",
+      "async": false,
+      "signature": "pub fn refresh_manager(&self) -> crate::RefreshManager",
+      "source": "src/ffi/wallet.rs",
+      "line": 949
+    },
+    {
+      "owner": "Wallet",
+      "name": "tip_height",
+      "async": true,
+      "signature": "pub async fn tip_height(&self) -> Result<u32, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 954
+    },
+    {
+      "owner": "Wallet",
+      "name": "vtxo_refresh_schedule_freeze",
+      "async": false,
+      "signature": "pub fn vtxo_refresh_schedule_freeze(&self) -> u32",
+      "source": "src/ffi/wallet.rs",
+      "line": 962
+    },
+    {
+      "owner": "Wallet",
+      "name": "refresh_generation",
+      "async": false,
+      "signature": "pub fn refresh_generation(&self) -> u64",
+      "source": "src/ffi/wallet.rs",
+      "line": 970
+    },
+    {
+      "owner": "Wallet",
+      "name": "refresh_flush_due",
+      "async": false,
+      "signature": "pub fn refresh_flush_due(&self, tip_height: u32) -> bool",
+      "source": "src/ffi/wallet.rs",
+      "line": 974
+    },
+    {
+      "owner": "Wallet",
+      "name": "latest_refresh_report",
+      "async": false,
+      "signature": "pub fn latest_refresh_report(&self) -> Option<types::RefreshReport>",
+      "source": "src/ffi/wallet.rs",
+      "line": 981
+    },
+    {
+      "owner": "Wallet",
+      "name": "flush_refresh_schedule",
+      "async": true,
+      "signature": "pub async fn flush_refresh_schedule(&self) -> Result<types::RefreshReport, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 988
+    },
+    {
+      "owner": "Wallet",
+      "name": "flush_refresh_schedule_if_due",
+      "async": true,
+      "signature": "pub async fn flush_refresh_schedule_if_due( &self, ) -> Result<Option<types::RefreshReport>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 993
+    },
+    {
+      "owner": "Wallet",
+      "name": "run_refresh_manager",
+      "async": true,
+      "signature": "pub async fn run_refresh_manager(&self) -> Result<(), BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1009
+    },
+    {
+      "owner": "Wallet",
+      "name": "shutdown_refresh_manager",
+      "async": true,
+      "signature": "pub async fn shutdown_refresh_manager(&self) -> Result<types::RefreshReport, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1018
+    },
+    {
+      "owner": "Wallet",
+      "name": "sync_pending_recovery",
+      "async": true,
+      "signature": "pub async fn sync_pending_recovery(&self) -> Result<(), BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1140
+    },
+    {
+      "owner": "Wallet",
+      "name": "entire_wallet_exit_vtxos",
+      "async": true,
+      "signature": "pub async fn entire_wallet_exit_vtxos(&self) -> Result<Vec<types::Vtxo>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1225
+    },
+    {
+      "owner": "Wallet",
+      "name": "list_live_exits",
+      "async": true,
+      "signature": "pub async fn list_live_exits( &self, include_history: bool, include_transactions: bool, ) -> Result<Vec<types::ExitTransactionStatus>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1236
+    },
+    {
+      "owner": "Wallet",
+      "name": "list_finished_exits",
+      "async": true,
+      "signature": "pub async fn list_finished_exits( &self, include_history: bool, include_transactions: bool, ) -> Result<Vec<types::ExitTransactionStatus>, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1248
+    },
+    {
+      "owner": "Wallet",
+      "name": "board_with_expiry",
+      "async": true,
+      "signature": "pub async fn board_with_expiry( &self, amount: types::OnchainSendAmount, expiry_height: u32, ) -> Result<types::PendingBoard, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1286
+    },
+    {
+      "owner": "Wallet",
+      "name": "board_funding_address_with_expiry",
+      "async": true,
+      "signature": "pub async fn board_funding_address_with_expiry( &self, expiry_height: u32, ) -> Result<types::BoardFundingAddress, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1302
+    },
+    {
+      "owner": "Wallet",
+      "name": "legacy_board_funding_address",
+      "async": true,
+      "signature": "pub async fn legacy_board_funding_address( &self, keypair_index: u32, expiry_height: u32, ) -> Result<types::BoardFundingAddress, BarkError>",
+      "source": "src/ffi/wallet.rs",
+      "line": 1311
+    },
+    {
+      "owner": "RefreshManager",
+      "name": "next_report",
+      "async": true,
+      "signature": "pub async fn next_report(&self) -> Result<Option<RefreshReport>, BarkError>",
+      "source": "src/ffi/refresh.rs",
+      "line": 43
+    },
+    {
+      "owner": "RefreshManager",
+      "name": "next_change",
+      "async": true,
+      "signature": "pub async fn next_change(&self) -> Result<Option<u64>, BarkError>",
+      "source": "src/ffi/refresh.rs",
+      "line": 52
+    },
+    {
+      "owner": "RefreshManager",
+      "name": "stop",
+      "async": false,
+      "signature": "pub fn stop(&self)",
+      "source": "src/ffi/refresh.rs",
+      "line": 57
+    },
+    {
+      "owner": null,
+      "name": "read_datadir_info",
+      "async": false,
+      "signature": "pub fn read_datadir_info(datadir: String) -> Result<Option<DatadirInfo>, crate::BarkError>",
+      "source": "src/ffi/db.rs",
+      "line": 51
+    },
+    {
+      "owner": null,
+      "name": "wallet_exists",
+      "async": false,
+      "signature": "pub fn wallet_exists(datadir: String) -> Result<bool, crate::BarkError>",
+      "source": "src/ffi/db.rs",
+      "line": 80
+    },
+    {
+      "owner": null,
+      "name": "has_script_arkoor_genesis",
+      "async": false,
+      "signature": "pub fn has_script_arkoor_genesis(hex_or_base64: String) -> Result<bool, BarkError>",
+      "source": "src/functions.rs",
+      "line": 88
+    },
+    {
+      "owner": null,
+      "name": "generate_preimage",
+      "async": false,
+      "signature": "pub fn generate_preimage() -> String",
+      "source": "src/functions.rs",
+      "line": 105
+    },
+    {
+      "owner": null,
+      "name": "payment_hash_for_preimage",
+      "async": false,
+      "signature": "pub fn payment_hash_for_preimage(preimage: String) -> Result<String, BarkError>",
+      "source": "src/functions.rs",
+      "line": 111
+    },
+    {
+      "owner": null,
+      "name": "decode_bolt11_invoice",
+      "async": false,
+      "signature": "pub fn decode_bolt11_invoice(invoice: String) -> Result<crate::Bolt11InvoiceDetails, BarkError>",
+      "source": "src/functions.rs",
+      "line": 41
     }
   ],
   "records": [
@@ -1389,6 +1736,10 @@
     },
     {
       "name": "BoardFundingAddress",
+      "source": "src/types.rs"
+    },
+    {
+      "name": "BoardCosignSession",
       "source": "src/types.rs"
     },
     {
@@ -1610,6 +1961,50 @@
     {
       "name": "PresignedExits",
       "source": "src/types.rs"
+    },
+    {
+      "name": "DatadirInfo",
+      "source": "src/ffi/db.rs"
+    },
+    {
+      "name": "BalanceSummary",
+      "source": "src/types.rs"
+    },
+    {
+      "name": "HtlcPolicy",
+      "source": "src/types/payments.rs"
+    },
+    {
+      "name": "PendingHtlcSend",
+      "source": "src/types/payments.rs"
+    },
+    {
+      "name": "PendingHtlcReceive",
+      "source": "src/types/payments.rs"
+    },
+    {
+      "name": "PendingArkoorReceive",
+      "source": "src/types/payments.rs"
+    },
+    {
+      "name": "RefreshRefusal",
+      "source": "src/types/refresh.rs"
+    },
+    {
+      "name": "ExcludedRefreshInput",
+      "source": "src/types/refresh.rs"
+    },
+    {
+      "name": "RefreshCleanupFailure",
+      "source": "src/types/refresh.rs"
+    },
+    {
+      "name": "RefreshReport",
+      "source": "src/types/refresh.rs"
+    },
+    {
+      "name": "Bolt11InvoiceDetails",
+      "source": "src/types/payments.rs"
     }
   ],
   "enums": [
@@ -1674,6 +2069,18 @@
       "source": "src/types.rs"
     },
     {
+      "name": "AutoRefreshStrategy",
+      "source": "src/types.rs"
+    },
+    {
+      "name": "RoundStatus",
+      "source": "src/types.rs"
+    },
+    {
+      "name": "MaintenanceRefresh",
+      "source": "src/types.rs"
+    },
+    {
       "name": "BarkErrorCode",
       "source": "src/error.rs"
     },
@@ -1712,6 +2119,18 @@
     {
       "name": "PresignedExitStatus",
       "source": "src/types.rs"
+    },
+    {
+      "name": "HtlcSendPhase",
+      "source": "src/types/payments.rs"
+    },
+    {
+      "name": "HtlcReceivePhase",
+      "source": "src/types/payments.rs"
+    },
+    {
+      "name": "ArkoorReceivePhase",
+      "source": "src/types/payments.rs"
     }
   ],
   "callbacks": [
@@ -1737,7 +2156,7 @@
       ]
     }
   ],
-  "bark_revision": "303682063ed7559b06dcf37c5cb37bb7037b943f",
+  "bark_revision": "cc63468c0fb84af6cceb68cfea2e2903dc55eeef",
   "nitro_reference": "v0.0.144 (10bcf3ec9325696601de10f833fab747f0a5ec4c)",
   "field_contracts": {
     "StoredPublicKey": [
@@ -1779,13 +2198,28 @@
       "server_pubkey",
       "exit_delta",
       "anchor_point",
-      "point"
+      "point",
+      "id",
+      "amount_sats",
+      "expiry_height",
+      "kind",
+      "user_pubkey",
+      "htlc_policy",
+      "state",
+      "exit_depth",
+      "exit_tx_weight_wu",
+      "registered"
     ],
     "PendingBoard": [
       "vtxo_ids"
     ],
     "ArkInfo": [
-      "mailbox_pubkey"
+      "mailbox_pubkey",
+      "max_board_amount_sats",
+      "max_round_amount_sats",
+      "max_round_participation_inputs",
+      "max_offboard_inputs",
+      "tos_link"
     ],
     "ParsedArkAddress": [
       "user_pubkey",
@@ -1924,6 +2358,105 @@
       "state",
       "scheduled_height",
       "input_vtxo_ids"
+    ],
+    "Config": [
+      "auto_refresh_strategy",
+      "vtxo_refresh_schedule_margin",
+      "vtxo_refresh_participation_delta",
+      "vtxo_refresh_schedule_grace"
+    ],
+    "BoardFundingAddress": [
+      "address",
+      "user_pubkey",
+      "expiry_height",
+      "session"
+    ],
+    "BoardCosignSession": [
+      "ephemeral_server_pubkey",
+      "server_pub_nonce"
+    ],
+    "DatadirInfo": [
+      "db_file",
+      "network",
+      "fingerprint"
+    ],
+    "BalanceSummary": [
+      "spendable_sats",
+      "needs_refresh_sats",
+      "pending_sats",
+      "total_sats"
+    ],
+    "LightningInvoice": [
+      "expires_at",
+      "invoice",
+      "payment_hash",
+      "amount_sats"
+    ],
+    "HtlcPolicy": [
+      "claim_pubkey",
+      "refund_pubkey",
+      "payment_hash",
+      "expiry_height",
+      "claim_exit_delta"
+    ],
+    "PendingHtlcSend": [
+      "id",
+      "phase",
+      "amount_sats",
+      "policy",
+      "input_vtxo_ids",
+      "movement_id",
+      "htlc_vtxo_ids"
+    ],
+    "PendingHtlcReceive": [
+      "id",
+      "payment_hash",
+      "htlc_vtxo_ids",
+      "phase"
+    ],
+    "PendingArkoorReceive": [
+      "id",
+      "phase",
+      "vtxo_ids",
+      "invalid",
+      "registered",
+      "lost"
+    ],
+    "RefreshRefusal": [
+      "input_vtxo_ids",
+      "scheduled_height",
+      "error"
+    ],
+    "ExcludedRefreshInput": [
+      "vtxo_id",
+      "scheduled_height"
+    ],
+    "RefreshCleanupFailure": [
+      "round_state_id",
+      "error"
+    ],
+    "RefreshReport": [
+      "submitted",
+      "replaced",
+      "deferred",
+      "excluded",
+      "failed",
+      "stale",
+      "uncovered",
+      "unrefreshable",
+      "cleanup_failed",
+      "rounds_disabled",
+      "pass_limit_reached"
+    ],
+    "Bolt11InvoiceDetails": [
+      "payment_hash",
+      "amount_msat",
+      "amount_sats",
+      "description",
+      "description_hash",
+      "payee_pubkey",
+      "created_at",
+      "expires_at"
     ]
   }
 }

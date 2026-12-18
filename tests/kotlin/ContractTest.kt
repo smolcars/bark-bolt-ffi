@@ -2,6 +2,15 @@ import io.github.niteshbalusu11.bark.*
 import kotlinx.coroutines.*
 import kotlin.test.*
 
+// watchmand registers the board asynchronously after confirmation.
+private suspend fun Wallet.syncUntilRegistered() = withTimeout(30_000) {
+    while (true) {
+        sync()
+        if (pendingBoards().isEmpty()) break
+        delay(100)
+    }
+}
+
 class ContractTest {
     @Test fun mnemonicAndValidation() {
         val mnemonic = generateMnemonic()
@@ -199,6 +208,13 @@ private fun regtestCommand(vararg args: String): String {
 }
 
 class NoahP1ContractTest {
+    @Test fun rejectsUnfinishedPsbtAndMalformedInvoice() {
+        val psbt = java.io.File(fixtureDirectory, "unfinished.psbt.base64").readText().trim()
+        val error = assertFailsWith<BarkError> { extractTxFromPsbt(psbt) }
+        assertTrue(error.message.orEmpty().contains("input 0"))
+        assertFailsWith<BarkError> { decodeBolt11Invoice("invalid") }
+    }
+
     @Test fun pureVtxoDecoding() {
         val hex = java.io.File(fixtureDirectory,"board-vtxo.hex").readText().trim()
         val vtxo = decodeVtxo(hex)
@@ -218,11 +234,18 @@ class NoahP1ContractTest {
     @org.junit.Test(timeout=90000) fun liveFeatureParity() = runBlocking<Unit> {
         org.junit.Assume.assumeTrue(System.getenv("BARK_REGTEST") == "1")
         val directory = java.nio.file.Files.createTempDirectory("bark-noah-p1").toFile()
-        val config = Config(serverAddress="http://127.0.0.1:${System.getenv("ARK_PORT") ?: "3635"}",bitcoindAddress="http://127.0.0.1:${System.getenv("BITCOIN_PORT") ?: "19443"}",bitcoindUser="second",bitcoindPass="ark",vtxoExitMargin=2u)
+        val config = Config(serverAddress="http://127.0.0.1:${System.getenv("ARK_PORT") ?: "3635"}",bitcoindAddress="http://127.0.0.1:${System.getenv("BITCOIN_PORT") ?: "19443"}",bitcoindUser="second",bitcoindPass="ark",autoRefreshStrategy=AutoRefreshStrategy.DELEGATED,vtxoExitMargin=2u)
         val mnemonic = generateMnemonic()
         try {
             OnchainWallet.default(Network.REGTEST,mnemonic,config,directory.path).use { onchain ->
                 Wallet.openWithOnchain(Network.REGTEST,mnemonic,config,WalletOpenArgs(runDaemon=false,datadir=directory.path,createWithoutServer=true,skipRecovery=true),onchain).use { wallet ->
+                    wallet.reconnectServer()
+                    val settings = wallet.config()
+                    assertEquals(AutoRefreshStrategy.DELEGATED, settings.autoRefreshStrategy)
+                    assertEquals(12u.toUShort(), settings.vtxoRefreshScheduleMargin)
+                    val session = assertNotNull(wallet.boardFundingAddress().session)
+                    assertEquals(66, session.ephemeralServerPubkey.length)
+                    assertEquals(132, session.serverPubNonce.length)
                     val address = onchain.nextUnusedAddress()
                     assertEquals(address,onchain.nextUnusedAddress())
                     assertTrue(onchain.isMine(address))
@@ -233,7 +256,8 @@ class NoahP1ContractTest {
                     onchain.sync()
                     val board = wallet.boardAmount(100000uL)
                     assertTrue(board.vtxoIds.isNotEmpty())
-                    regtestCommand("generate","6"); wallet.sync()
+                    regtestCommand("generate","6"); wallet.syncUntilRegistered()
+                    assertEquals(listOf(RoundOutcome.PENDING), wallet.syncPendingRounds().map { it.status })
                     assertTrue(wallet.estimateEmergencyExitFee(emptyList(),1uL,null).excludedVtxos.isEmpty())
                     val movement = wallet.history().first()
                     wallet.updateHistoryMetadata(movement.id,"{\"note\":\"Noah Kotlin\"}")
@@ -255,7 +279,7 @@ class NoahP1ContractTest {
                         recipient.lockVtxos(listOf(receivedId),null)
                         assertNull(recipient.trustAndAdoptServerVtxoStatus(receivedId))
                         recipient.unlockVtxos(listOf(receivedId),null)
-                        val scheduledHeight = receivedVtxo.expiryHeight - 10u
+                        val scheduledHeight = receivedVtxo.expiryHeight - 48u
                         val round = assertNotNull(recipient.refreshVtxosScheduled(listOf(receivedId),scheduledHeight))
                         assertFalse(round.ongoing)
                         assertEquals(RoundFlowKind.DELEGATED_PENDING,round.state)
@@ -288,8 +312,15 @@ class NoahP1ContractTest {
                     assertEquals(2000000000L,auth.expiry)
                     assertEquals(auth.mailboxId,wallet.mailboxAuthorizationAt(2000000000L).mailboxId)
                     assertFailsWith<BarkError> { wallet.mailboxAuthorizationAt(Long.MAX_VALUE) }
-                    assertTrue(wallet.syncPendingRounds().isEmpty())
-                    val receive = wallet.bolt11Invoice(2000uL,"Noah parity",null)
+                    val receive = wallet.bolt11Invoice(2000uL,"Noah parity",expirySecs=900u)
+                    val decoded = decodeBolt11Invoice(receive.invoice)
+                    assertEquals(receive.expiresAt, decoded.expiresAt.toLong())
+                    assertEquals(receive.paymentHash, decoded.paymentHash)
+                    assertEquals(2_000_000uL, decoded.amountMsat)
+                    assertEquals(receive.amountSats, decoded.amountSats)
+                    assertEquals(900uL, decoded.expiresAt - decoded.createdAt)
+                    assertEquals("Noah parity", decoded.description)
+                    assertNull(decoded.descriptionHash)
                     val pending = wallet.lightningReceiveState(receive.paymentHash)
                     assertEquals(receive.invoice,pending.invoice)
                     assertEquals(2000uL,pending.amountSats)
@@ -297,6 +328,9 @@ class NoahP1ContractTest {
                     assertNull(pending.movementId)
                     wallet.cancelLightningReceive(receive.paymentHash)
                     val custom = wallet.bolt11InvoiceWith(2000uL,Bolt11InvoiceOptions(description="Noah expiry",expirySecs=600u))
+                    val decodedCustom = decodeBolt11Invoice(custom.invoice)
+                    assertEquals(custom.expiresAt, decodedCustom.expiresAt.toLong())
+                    assertEquals(600uL, decodedCustom.expiresAt - decodedCustom.createdAt)
                     assertEquals(2000uL,custom.amountSats)
                     wallet.cancelLightningReceive(custom.paymentHash)
                     assertFailsWith<BarkError> { wallet.bolt11InvoiceWith(2000uL,Bolt11InvoiceOptions(expirySecs=49u*3600u)) }
@@ -352,7 +386,7 @@ class NoahP1ContractTest {
                     assertTrue(all.vtxoIds.isNotEmpty())
                     assertEquals(TransactionStatus.InMempool,onchain.transactionStatus(all.txid))
                     wallet.discardPreparedBoard(boardPreview.id)
-                    regtestCommand("generate","6"); wallet.sync()
+                    regtestCommand("generate","6"); wallet.syncUntilRegistered()
                 }
             }
         } finally { directory.deleteRecursively() }
@@ -454,7 +488,7 @@ class FullBalanceContractTest {
                         val boarded = wallet.boardAmount(100000uL)
                         val board = wallet.balance(); checkBalance(board)
                         assertEquals(boarded.amountSats,board.pendingBoardSats)
-                        regtestCommand("generate","6"); wallet.sync()
+                        regtestCommand("generate","6"); wallet.syncUntilRegistered()
                         val funded = wallet.balance(); checkBalance(funded)
                         assertEquals(boarded.amountSats,funded.spendableSats)
                         val receiveAddress = recipient.newAddress()
@@ -478,8 +512,9 @@ class FullBalanceContractTest {
                         assertEquals(before.totalSats,offboarding.totalSats)
                         offboard.await()
                         val vtxo = recipient.spendableVtxos().first()
+                        // Observe expiry at the new tip before sync imports a delegated replacement.
                         val tip = regtestCommand("bcli","getblockcount").toUInt()
-                        regtestCommand("generate",(vtxo.expiryHeight-tip+1u).toString()); recipient.sync()
+                        regtestCommand("generate",(vtxo.expiryHeight-tip+1u).toString()); assertTrue(recipient.tipHeight() > vtxo.expiryHeight)
                         val expired = recipient.balance(); checkBalance(expired)
                         assertEquals(10000uL,expired.needsRefreshSats)
                         assertEquals(0uL,expired.spendableSats)
@@ -493,6 +528,57 @@ class FullBalanceContractTest {
 }
 
 class PaymentRequestContractTest {
+    @OptIn(ExperimentalUnsignedTypes::class)
+    @org.junit.Test(timeout=300000) fun liveHtlcAndRefreshReports() = runBlocking<Unit> {
+        org.junit.Assume.assumeTrue(System.getenv("BARK_REGTEST") == "1")
+        val directory = java.nio.file.Files.createTempDirectory("bark-payments").toFile()
+        val config = Config(serverAddress="http://127.0.0.1:${System.getenv("ARK_PORT") ?: "3635"}",bitcoindAddress="http://127.0.0.1:${System.getenv("BITCOIN_PORT") ?: "19443"}",bitcoindUser="second",bitcoindPass="ark")
+        val mnemonic = generateMnemonic()
+        try {
+            OnchainWallet.default(Network.REGTEST,mnemonic,config,directory.toURI().toString()).use { onchain ->
+                Wallet.openWithOnchain(Network.REGTEST,mnemonic,config,WalletOpenArgs(runDaemon=false,datadir=directory.toURI().toString(),skipRecovery=true),onchain).use { wallet ->
+                    Wallet.open(Network.REGTEST,generateMnemonic(),config,WalletOpenArgs(runDaemon=false,datadir=java.io.File(directory,"recipient").path,skipRecovery=true)).use { recipient ->
+                        regtestCommand("send-to",onchain.newAddress(),"0.005"); onchain.sync()
+                        wallet.boardAmount(200000uL)
+                        regtestCommand("generate","6"); wallet.syncUntilRegistered()
+                        assertTrue(walletExists(directory.path))
+                        assertEquals(wallet.fingerprint(),readDatadirInfo(directory.toURI().toString())?.fingerprint)
+                        val preimage = generatePreimage()
+                        val hash = paymentHashForPreimage(preimage)
+                        val key = recipient.deriveStoreNextKeypair().publicKey
+                        val expiry = wallet.tipHeight() + 80u
+                        val outputs = wallet.createHtlc(12000uL,key,hash,expiry)
+                        val contract = decodeVtxo(outputs.single())
+                        assertEquals(hash,contract.htlcPolicy?.paymentHash)
+                        assertEquals(expiry,contract.htlcPolicy?.expiryHeight)
+                        val send = wallet.pendingHtlcSends().single()
+                        assertEquals(HtlcSendPhase.AWAITING_SETTLEMENT,send.phase)
+                        assertEquals(listOf(contract.id),send.htlcVtxoIds)
+                        recipient.refreshManager().use { events ->
+                            val claimed = recipient.claimHtlc(outputs,preimage,12000uL)
+                            assertEquals(12000uL,claimed.single().amountSats)
+                            assertEquals(12000uL,recipient.balanceSummary().spendableSats)
+                            wallet.syncPendingHtlcs()
+                            assertEquals(preimage,wallet.htlcPreimage(hash))
+                            recipient.runRefreshManager()
+                            val report = recipient.shutdownRefreshManager()
+                            assertTrue(report.failed.isEmpty())
+                            val published = assertNotNull(withTimeout(10000) { events.nextReport() })
+                            assertContentEquals(report.submitted,published.submitted)
+                            assertEquals(report.failed,published.failed)
+                            assertContentEquals(report.stale,assertNotNull(recipient.latestRefreshReport()).stale)
+                            events.stop()
+                            assertNull(events.nextChange())
+                        }
+                        recipient.syncPendingArkoorReceives()
+                        assertTrue(recipient.pendingArkoorReceives().isEmpty())
+                        recipient.syncPendingRecovery()
+                    }
+                }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
     @org.junit.Test(timeout=300000) fun livePaymentRequestsAndLightningOptions() = runBlocking<Unit> {
         org.junit.Assume.assumeTrue(System.getenv("BARK_REGTEST") == "1")
         val directory = java.nio.file.Files.createTempDirectory("bark-payments").toFile()
@@ -504,7 +590,7 @@ class PaymentRequestContractTest {
                     Wallet.open(Network.REGTEST,generateMnemonic(),config,WalletOpenArgs(runDaemon=false,datadir=java.io.File(directory,"recipient").path,skipRecovery=true)).use { recipient ->
                         regtestCommand("send-to",onchain.newAddress(),"0.005"); onchain.sync()
                         wallet.boardAmount(200000uL)
-                        regtestCommand("generate","6"); wallet.sync()
+                        regtestCommand("generate","6"); wallet.syncUntilRegistered()
                         val info = wallet.debugInfo()
                         assertEquals(Network.REGTEST,info.network)
                         assertEquals(wallet.mailboxIdentifier(),info.mailboxId)
@@ -556,7 +642,7 @@ class MailboxProcessorContractTest {
                 Wallet.openWithOnchain(Network.REGTEST,mnemonic,config,WalletOpenArgs(runDaemon=false,datadir=directory.path,skipRecovery=true),onchain).use { wallet ->
                     regtestCommand("send-to",onchain.newAddress(),"0.005"); onchain.sync()
                     wallet.boardAmount(100000uL)
-                    regtestCommand("generate","6"); wallet.sync()
+                    regtestCommand("generate","6"); wallet.syncUntilRegistered()
                     // The recipient never calls sync().
                     Wallet.open(Network.REGTEST,recipientSeed,config,recipientArgs).use { recipient ->
                         recipient.notifications().use { holder ->
@@ -576,7 +662,10 @@ class MailboxProcessorContractTest {
                         }
                     } // Closed while the processor runs.
                     withTimeout(30000) {
-                        Wallet.open(Network.REGTEST,recipientSeed,config,recipientArgs).use { assertEquals(17000uL,it.balance().spendableSats) }
+                        Wallet.open(Network.REGTEST,recipientSeed,config,recipientArgs).use {
+                            assertEquals(17000uL,it.balance().spendableSats)
+                            it.stopDaemonWait()
+                        }
                     }
                 }
             }

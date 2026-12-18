@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use anyhow::{ensure, Context};
-use bark::chain::ChainSource;
+use bark::chain::CachedChainSource;
 use bark::onchain::bdk_wallet::chain::{Indexer, Merge};
 use bark::onchain::{bdk_wallet, CpfpError, MakeCpfpFees, OnchainWallet, OnchainWalletTrait};
 use bitcoin::{Address, Amount, FeeRate, OutPoint, Psbt, Script, Transaction, Txid};
@@ -36,11 +36,24 @@ pub(crate) async fn operation_guard(
 pub(crate) async fn attach_database(
     onchain: &std::sync::Arc<tokio::sync::RwLock<dyn OnchainWalletTrait>>,
     db: std::sync::Arc<dyn bark::persist::BarkPersister>,
+    owner: Option<&std::path::Path>,
 ) -> Result<(), BarkError> {
     let mut guard = onchain.write().await;
     if let Some(state) = (&mut *guard as &mut dyn std::any::Any).downcast_mut::<WalletState>() {
         state.board_databases.retain(|db| db.strong_count() > 0);
-        let inputs = board_inputs(&*db).await?;
+        // The retained BDK wallet may still hold this very reservation.
+        // Require the original wallet and signed PSBT, not just shared inputs.
+        let inputs = board_inputs(&*db, |psbt| {
+            state.prepared.values().any(|entry| {
+                !entry.recorded
+                    && entry
+                        .board
+                        .as_ref()
+                        .is_some_and(|board| board.owns_checkpoint(owner))
+                    && entry.psbt == *psbt
+            })
+        })
+        .await?;
         if inputs
             .iter()
             .any(|input| state.wallet.is_outpoint_locked(*input))
@@ -81,21 +94,30 @@ pub(crate) async fn check_board_inputs(
     Ok(())
 }
 
-async fn board_inputs(db: &dyn bark::persist::BarkPersister) -> anyhow::Result<Vec<OutPoint>> {
+async fn board_inputs(
+    db: &dyn bark::persist::BarkPersister,
+    already_reserved: impl Fn(&Psbt) -> bool,
+) -> anyhow::Result<Vec<OutPoint>> {
     let mut inputs = Vec::new();
-    for board in db
-        .get_all_wallet_action_checkpoints()
-        .await?
-        .into_iter()
-        .filter_map(|cp| cp.into_board())
-    {
-        inputs.extend(
-            board
-                .funding()?
-                .input
-                .iter()
-                .map(|input| input.previous_output),
-        );
+    for checkpoint in db.get_all_wallet_action_checkpoints().await? {
+        // Legacy checkpoints embed the funding transaction. New boards keep
+        // the PSBT separately. Fail closed if its reservation cannot be read.
+        let stored;
+        let funding = if let Some(board) = checkpoint.as_board() {
+            stored = db
+                .get_board(&board.id)
+                .await?
+                .context("missing pending board")?;
+            if already_reserved(&stored.funding_psbt) {
+                continue;
+            }
+            &stored.funding_psbt.unsigned_tx
+        } else if let Some(board) = checkpoint.as_board_legacy() {
+            board.funding()?
+        } else {
+            continue;
+        };
+        inputs.extend(funding.input.iter().map(|input| input.previous_output));
     }
     Ok(inputs)
 }
@@ -164,7 +186,7 @@ impl WalletState {
 
     pub async fn send(
         &mut self,
-        chain: &ChainSource,
+        chain: &CachedChainSource,
         address: Address,
         amount: Amount,
         fee_rate: FeeRate,
@@ -179,7 +201,7 @@ impl WalletState {
 
     pub async fn drain(
         &mut self,
-        chain: &ChainSource,
+        chain: &CachedChainSource,
         address: Address,
         fee_rate: FeeRate,
     ) -> anyhow::Result<Txid> {
@@ -188,13 +210,13 @@ impl WalletState {
     }
 
     pub async fn pending_board_inputs(&self) -> anyhow::Result<Vec<OutPoint>> {
-        let mut inputs = board_inputs(&*self.db).await?;
+        let mut inputs = board_inputs(&*self.db, |_| false).await?;
         for db in self
             .board_databases
             .iter()
             .filter_map(std::sync::Weak::upgrade)
         {
-            inputs.extend(board_inputs(&*db).await?);
+            inputs.extend(board_inputs(&*db, |_| false).await?);
         }
         Ok(inputs)
     }
@@ -231,6 +253,24 @@ impl WalletState {
             }
         }
         Ok(draft)
+    }
+
+    /// Both Bark's board action and explicit submit can observe publication.
+    /// Release the reservation once, only after the funding graph is durable.
+    pub(super) async fn record_board_funding(
+        &mut self,
+        id: &str,
+        transaction: &Transaction,
+    ) -> anyhow::Result<()> {
+        if !self.prepared[id].recorded {
+            self.record_prepared(transaction).await?;
+            self.prepared
+                .get_mut(id)
+                .expect("wallet write lock held")
+                .recorded = true;
+            self.release_inputs(transaction);
+        }
+        Ok(())
     }
 
     /// Commit before changing the live graph, so a failed write cannot later auto-broadcast.
@@ -401,13 +441,21 @@ impl OnchainWalletTrait for WalletState {
     async fn address(&mut self) -> anyhow::Result<Address> {
         self.wallet.address().await
     }
-    async fn sync(&mut self, chain: &ChainSource) -> anyhow::Result<()> {
+    async fn sync(&mut self, chain: &CachedChainSource) -> anyhow::Result<()> {
         self.wallet.sync(chain).await
     }
     async fn is_mine(&self, script: &Script) -> anyhow::Result<bool> {
         self.wallet.is_mine(script).await
     }
     async fn register_tx(&mut self, transaction: &Transaction) -> anyhow::Result<()> {
+        // A resumed board can publish while our transient reservation still
+        // exists. Only its exact signed funding transaction owns those locks.
+        if let Some(id) = self.prepared.iter().find_map(|(id, entry)| {
+            (entry.board.is_some() && !entry.recorded && entry.transaction == *transaction)
+                .then(|| id.clone())
+        }) {
+            return self.record_board_funding(&id, transaction).await;
+        }
         self.check_inputs(transaction)?;
         self.wallet.register_tx(transaction).await
     }

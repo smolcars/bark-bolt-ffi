@@ -1,4 +1,4 @@
-//! Live Ark mailbox processing for wallets opened without Bark's daemon.
+//! Live Ark mailbox processing for wallets without automatic sync.
 //!
 //! Keeps a mailbox subscription open on the SDK runtime and, for each new
 //! message, runs Bark's `sync_mailbox`: the mailbox step of `sync()`, with the
@@ -35,9 +35,9 @@ struct Task {
 #[derive(Default)]
 struct State {
     task: Option<Task>,
-    /// Bark's daemon processes the mailbox itself; while it runs the processor
-    /// stays off so the wallet has one live consumer.
-    daemon: bool,
+    refresh: Option<Task>,
+    /// Only the automatic daemon owns the mailbox and refresh scheduler.
+    automatic_daemon: bool,
     #[cfg(test)]
     spawned: usize,
 }
@@ -54,17 +54,17 @@ pub(crate) struct MailboxProcessor {
 }
 
 impl MailboxProcessor {
-    pub(crate) fn new(daemon: bool) -> Self {
+    pub(crate) fn new(automatic_daemon: bool) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
-                daemon,
+                automatic_daemon,
                 ..State::default()
             })),
             closed: CancellationToken::new(),
         }
     }
 
-    /// Start the processor unless it already runs or the daemon does.
+    /// Start the processor unless it already runs or the automatic daemon does.
     pub(crate) async fn start(&self, core: &Arc<CoreWallet>) {
         let core = core.clone();
         self.start_with(move |shutdown| run(core, shutdown)).await
@@ -76,7 +76,7 @@ impl MailboxProcessor {
         Fut: Future<Output = ()> + Send + 'static,
     {
         let mut state = self.state.lock().await;
-        if state.daemon {
+        if state.automatic_daemon {
             info!("[MAILBOX] Daemon already processes the mailbox; processor not started");
             return;
         }
@@ -95,22 +95,68 @@ impl MailboxProcessor {
     /// Stop the processor and wait until its task has ended. No-op when the
     /// processor is not running.
     pub(crate) async fn stop(&self) {
-        stop_task(&mut *self.state.lock().await).await;
+        stop_task(&mut self.state.lock().await.task).await;
     }
 
-    /// Stop the processor, then start Bark's daemon with `start_daemon`. The
-    /// processor stays off until the daemon is stopped.
+    /// Use the same lifecycle lock for both optional workers so the daemon
+    /// never races a standalone task for ownership of the chain watcher.
+    pub(crate) async fn start_refresh(
+        &self,
+        core: Arc<CoreWallet>,
+        db_path: Arc<std::path::PathBuf>,
+    ) -> Result<(), crate::BarkError> {
+        let mut state = self.state.lock().await;
+        if state.automatic_daemon
+            || state
+                .refresh
+                .as_ref()
+                .is_some_and(|task| !task.handle.is_finished())
+        {
+            return Ok(());
+        }
+        let interval = Duration::from_secs(core.inner().config().daemon.sync_interval_secs);
+        if interval.is_zero() || Instant::now().checked_add(interval).is_none() {
+            return Err("invalid refresh poll interval".into());
+        }
+        let watcher = tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => return Ok(()),
+            result = core.inner().chain().tip_watcher(interval) => result?,
+        };
+        let shutdown = self.closed.child_token();
+        let cancel = shutdown.clone();
+        let handle = TOKIO_RT.spawn(async move {
+            let _db_path = db_path;
+            run_refresh(&core, watcher, cancel).await;
+        });
+        state.refresh = Some(Task { shutdown, handle });
+        Ok(())
+    }
+
+    pub(crate) async fn shutdown_refresh(
+        &self,
+        core: &CoreWallet,
+    ) -> Result<crate::RefreshReport, crate::BarkError> {
+        let mut state = self.state.lock().await;
+        stop_task(&mut state.refresh).await;
+        let report = core.inner().shutdown_refresh_manager().await?;
+        Ok(report.as_ref().into())
+    }
+
+    /// A manual-sync daemon only runs the heartbeat. Explicitly started
+    /// workers continue to own the mailbox and refresh scheduler in that mode.
     pub(crate) async fn hand_to_daemon(
         &self,
+        automatic: bool,
         start_daemon: impl FnOnce() -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let mut state = self.state.lock().await;
-        if state.task.is_some() {
-            info!("[MAILBOX] Stopping processor; the daemon takes over the mailbox");
+        if automatic {
+            stop_task(&mut state.task).await;
+            stop_task(&mut state.refresh).await;
         }
-        stop_task(&mut state).await;
         start_daemon()?;
-        state.daemon = true;
+        state.automatic_daemon = automatic;
         Ok(())
     }
 
@@ -120,7 +166,7 @@ impl MailboxProcessor {
         let mut state = self.state.lock().await;
         let stopped = stop_daemon.await;
         // Bark drops its daemon handle even when waiting for it fails.
-        state.daemon = false;
+        state.automatic_daemon = false;
         stopped
     }
 
@@ -133,7 +179,7 @@ impl MailboxProcessor {
         let mut state = self.state.clone().lock_owned().await;
         TOKIO_RT.spawn(async move {
             stop_daemon.await;
-            state.daemon = false;
+            state.automatic_daemon = false;
         });
     }
 
@@ -144,11 +190,35 @@ impl MailboxProcessor {
     }
 }
 
-async fn stop_task(state: &mut State) {
-    if let Some(task) = state.task.take() {
+async fn run_refresh(
+    core: &CoreWallet,
+    watcher: bark::tip_watcher::TipWatcher,
+    cancel: CancellationToken,
+) {
+    // Bark flushes before waiting for the first tip. Guard the first poll
+    // even when shutdown wins the race and drains the future below.
+    let drive = async {
+        if !cancel.is_cancelled() {
+            core.inner().run_refresh_manager(watcher.subscribe()).await;
+        }
+    };
+    tokio::pin!(drive);
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            // Finish an in-flight flush before releasing the wallet.
+            watcher.stop();
+            drive.await;
+        }
+        _ = &mut drive => (),
+    }
+}
+
+async fn stop_task(slot: &mut Option<Task>) {
+    if let Some(task) = slot.take() {
         task.shutdown.cancel();
         if let Err(error) = task.handle.await {
-            warn!("[MAILBOX] Processor task failed: {error}");
+            warn!("Wallet background task failed: {error}");
         }
     }
 }
@@ -302,7 +372,7 @@ mod tests {
             processor.start_with(lingering(ended.clone())).await;
             let daemon = Arc::new(AtomicBool::new(false));
             let (started, _) = tokio::join!(
-                processor.hand_to_daemon(|| {
+                processor.hand_to_daemon(true, || {
                     assert!(ended.load(SeqCst), "daemon started next to the processor");
                     daemon.store(true, SeqCst);
                     Ok(())
@@ -318,10 +388,10 @@ mod tests {
                 },
             );
             started.unwrap();
-            assert!(!processor.state.lock().await.daemon);
+            assert!(!processor.state.lock().await.automatic_daemon);
 
             // A daemon whose tasks take 300 ms to end after a non-waiting stop.
-            processor.hand_to_daemon(|| Ok(())).await.unwrap();
+            processor.hand_to_daemon(true, || Ok(())).await.unwrap();
             daemon.store(true, SeqCst);
             let flag = daemon.clone();
             processor
@@ -445,6 +515,10 @@ mod tests {
     /// Serve just enough Esplora for a RegTest wallet to be created and
     /// opened offline: the genesis block and a tip at height 0.
     fn esplora_stub() -> String {
+        esplora_with_tip_hook(|| {})
+    }
+
+    fn esplora_with_tip_hook(mut before_tip: impl FnMut() + Send + 'static) -> String {
         use std::io::{BufRead, BufReader, Write};
         const GENESIS: &str = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -459,7 +533,10 @@ mod tests {
                 let path = request.split_whitespace().nth(1).unwrap_or_default();
                 let (status, body) = match path {
                     "/block-height/0" | "/blocks/tip/hash" => ("200 OK", GENESIS),
-                    "/blocks/tip/height" => ("200 OK", "0"),
+                    "/blocks/tip/height" => {
+                        before_tip();
+                        ("200 OK", "0")
+                    }
                     "/fee-estimates" => ("200 OK", "{}"),
                     _ => ("404 Not Found", ""),
                 };
@@ -471,6 +548,87 @@ mod tests {
             }
         });
         address
+    }
+
+    #[test]
+    fn drop_interrupts_refresh_start_waiting_for_tip() {
+        TOKIO_RT.block_on(async {
+            let (entered, mut started) = tokio::sync::mpsc::unbounded_channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let stall = Arc::new(AtomicBool::new(false));
+            let armed = stall.clone();
+            let esplora = esplora_with_tip_hook(move || {
+                if armed.swap(false, SeqCst) {
+                    entered.send(()).unwrap();
+                    let _ = wait.recv_timeout(Duration::from_secs(10));
+                }
+            });
+            let directory = tempfile::tempdir().unwrap();
+            let config = serde_json::from_value(serde_json::json!({
+                "server_address": "http://127.0.0.1:9", "esplora_address": esplora,
+            }))
+            .unwrap();
+            let wallet = Wallet::open(
+                Network::Regtest,
+                crate::generate_mnemonic().unwrap(),
+                config,
+                args(directory.path()),
+            )
+            .await
+            .unwrap();
+            wallet.core.inner().chain().invalidate_caches().await;
+            stall.store(true, SeqCst);
+            let core = Arc::downgrade(&wallet.core);
+            // Dropping the foreign wait leaves its submitted Tokio task running.
+            tokio::select! {
+                result = wallet.run_refresh_manager() => panic!("unexpected start: {result:?}"),
+                event = started.recv() => event.unwrap(),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("no tip request"),
+            }
+            drop(wallet);
+            tokio::time::timeout(Duration::from_secs(1), released(core))
+                .await
+                .expect("refresh startup retained the closed wallet");
+            let _ = release.send(());
+        });
+    }
+
+    #[test]
+    fn live_cancelled_refresh_worker_does_not_start_a_flush() {
+        if std::env::var("BARK_REGTEST").as_deref() != Ok("1") {
+            return;
+        }
+        TOKIO_RT.block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let config = serde_json::from_value(serde_json::json!({
+                "server_address": crate::ffi::regtest_url("ARK_PORT", "3635"),
+                "bitcoind_address": crate::ffi::regtest_url("BITCOIN_PORT", "19443"),
+                "bitcoind_user": "second", "bitcoind_pass": "ark",
+            }))
+            .unwrap();
+            let wallet = Wallet::open(
+                Network::Regtest,
+                crate::generate_mnemonic().unwrap(),
+                config,
+                args(directory.path()),
+            )
+            .await
+            .unwrap();
+            let tip = wallet.tip_height().await.unwrap();
+            assert!(wallet.refresh_flush_due(tip));
+            let watcher = wallet
+                .core
+                .inner()
+                .chain()
+                .tip_watcher(Duration::from_secs(1))
+                .await
+                .unwrap();
+            let stop = CancellationToken::new();
+            stop.cancel();
+            super::run_refresh(&wallet.core, watcher, stop).await;
+            assert!(wallet.latest_refresh_report().is_none());
+            assert!(wallet.refresh_flush_due(tip));
+        });
     }
 
     /// Lifecycle against an unreachable Ark server, so it runs without
@@ -614,7 +772,7 @@ mod tests {
             onchain.sync().await.unwrap();
             sender.board_amount(200_000).await.unwrap();
             regtest(&["generate", "6"]);
-            sender.sync().await.unwrap();
+            crate::ffi::board::sync_until_registered(&sender).await;
 
             // The recipient never calls sync() until the concurrency check.
             let holder = recipient.notifications();
