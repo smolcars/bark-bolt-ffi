@@ -64,7 +64,7 @@ pub fn extract_tx_from_psbt(psbt_base64: String) -> Result<String, BarkError> {
 
     let psbt = Psbt::from_str(&psbt_base64).context("invalid PSBT")?;
 
-    crate::core::ensure_psbt_finalized(&psbt)?;
+    crate::core::ensure_psbt_finalized(&psbt, &psbt)?;
     let tx = psbt.extract_tx().context("Failed to extract transaction")?;
 
     Ok(serialize_hex(&tx))

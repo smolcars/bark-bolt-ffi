@@ -230,12 +230,32 @@ different claims. Record them separately; do not mark one from evidence of anoth
   and disposal with one of two inputs spent. Check both funding status and
   remaining input availability. Repeat SDK, live contracts and Rust checks.
 
+**PR feedback and release plan**
+
+- In `src/core/mod.rs` and the custom wallet tests, check the unlocking
+  data required by standard funding scripts at both PSBT boundaries.
+  Preserve zero-data spends and native witness inputs with empty scriptSig.
+- In `src/core/{prepared_board,wallet}.rs`, check for publication again
+  before reporting a closed board. Use Bark's state sets on the exit status
+  that is actually returned. Report all HTLC IDs blocking a manual unlock
+  before performing any writes.
+- In the host and Rust contracts, compare invoice expiry with signed times,
+  bound Swift waits and check that recovered boards became spendable. Verify
+  the Kotlin coordinates, SQLite preflight assumptions and whole-wallet
+  preview limitations in the guide. Repeat local builds and RegTest checks.
+- After merge, use the successful main CI run for that merge commit.
+  Verify the Actions archive digests, five Apple slices, Android ABIs and
+  alignment, JVM library and both POMs. Stage the Swift sources,
+  `Package.swift`, provenance and installation docs on main. Tag the
+  release commit, publish the nine assets for v0.14.0 and verify public
+  checksums and a clean SwiftPM consumer. Preserve prior release artifacts.
+
 **Implementation and local results**
 
 The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
 lists the breaking calls, new APIs, refresh defaults and safe board workflow.
 The [validation record](validation/bark-093-2026-12-18.md) includes commands,
-transaction IDs and remaining limits. All 140 Rust tests with RegTest enabled,
+transaction IDs and remaining limits. All 142 Rust tests with RegTest enabled,
 20 Swift contracts and 19 JVM contracts passed. Both arm64 example apps built.
 All 19 tests also passed with the packaged JAR. The upgrade retained the
 fingerprint, transaction ID, single movement and 99,670 spendable sats.
@@ -248,6 +268,10 @@ The separate board recovery rerun reproduced and fixed funding after tip
 rollback, rejection of a retained wallet's own reservation and stranded
 inputs after a competing spend. The original pending transaction recovered
 after reopen and unrelated overlaps were still rejected.
+The final rerun covered empty PSBT fields, HTLC errors naming both inputs,
+exit filtering after cancellation or restart and the expected output IDs
+on a successful board. Both languages verified signed invoice expiry.
+The generated Android and JVM POMs specify 0.14.0.
 The Android example connected and synced. The iOS example launched, but
 the simulator rejected touch input. Hosted CI, optimized release builds and
 publication are separate checks.

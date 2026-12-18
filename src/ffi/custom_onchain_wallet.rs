@@ -143,7 +143,7 @@ fn validate_signed_psbt(original: &Psbt, signed_base64: &str) -> anyhow::Result<
     if signed.unsigned_tx != original.unsigned_tx {
         bail!("PSBT signer returned a different transaction than it was given");
     }
-    crate::core::ensure_psbt_finalized(&signed)?;
+    crate::core::ensure_psbt_finalized(&signed, original)?;
     Ok(signed)
 }
 
@@ -482,6 +482,42 @@ mod tests {
         signed.inputs[1].final_script_sig = Some(spk(3));
         validate_signed_psbt(&psbt, &signed.to_string()).unwrap();
         crate::extract_tx_from_psbt(signed.to_string()).unwrap();
+    }
+
+    #[test]
+    fn empty_final_fields_depend_on_the_spent_output() {
+        let mut tx = tx_paying(&[(spk(1), 900)]);
+        tx.input.push(bitcoin::TxIn::default());
+        let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+        let check = |p: &Psbt, valid| {
+            assert_eq!(validate_signed_psbt(p, &p.to_string()).is_ok(), valid);
+            assert_eq!(crate::extract_tx_from_psbt(p.to_string()).is_ok(), valid);
+        };
+        let input = &mut psbt.inputs[0];
+        input.witness_utxo = Some(TxOut {
+            value: Amount::from_sat(1000),
+            script_pubkey: ScriptBuf::new_p2wpkh(&"11".repeat(20).parse().unwrap()),
+        });
+        input.final_script_witness = Some(bitcoin::Witness::new());
+        check(&psbt, false);
+        let mut stripped = psbt.clone();
+        stripped.inputs[0].witness_utxo = None;
+        assert!(validate_signed_psbt(&psbt, &stripped.to_string()).is_err());
+        psbt.inputs[0].final_script_sig = Some(ScriptBuf::new());
+        check(&psbt, false);
+        psbt.inputs[0].final_script_witness = Some(bitcoin::Witness::from_slice(&[[1u8; 64]]));
+        check(&psbt, true);
+        psbt.inputs[0].final_script_witness = None;
+        psbt.inputs[0].witness_utxo.as_mut().unwrap().script_pubkey =
+            ScriptBuf::new_p2pkh(&"22".repeat(20).parse().unwrap());
+        check(&psbt, false);
+        psbt.inputs[0].final_script_sig = Some(spk(3));
+        check(&psbt, true);
+        // A bare OP_TRUE output needs no unlocking data.
+        psbt.inputs[0].witness_utxo.as_mut().unwrap().script_pubkey =
+            ScriptBuf::from_bytes(vec![0x51]);
+        psbt.inputs[0].final_script_sig = Some(ScriptBuf::new());
+        check(&psbt, true);
     }
 
     #[test]

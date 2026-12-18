@@ -26,6 +26,17 @@ pub(crate) enum ExitList {
     Finished,
 }
 
+impl ExitList {
+    fn includes(&self, state: &bark::exit::ExitState) -> bool {
+        use bark::exit::ExitStateKind;
+        match self {
+            Self::All => true,
+            Self::Live => ExitStateKind::LIVE_STATES.contains(&state.kind()),
+            Self::Finished => ExitStateKind::FINISHED_STATES.contains(&state.kind()),
+        }
+    }
+}
+
 /// Core Bark wallet logic. No binding-specific behavior — pure async over
 /// `bark::Wallet`. The native adapter adds runtime offload, callbacks and lifetime control.
 pub struct Wallet {
@@ -580,7 +591,8 @@ impl Wallet {
                 .with_context(|| format!("VTXO not found: {}", id))?;
 
             if vtxo.vtxo.policy().as_htlc().is_some() {
-                return Err("HTLC VTXOs cannot be manually unlocked".into());
+                mismatches.push(format!("{id} is an HTLC and cannot be manually unlocked"));
+                continue;
             }
             let Some(expected) = expected else { continue };
             match types::VtxoState::from(&vtxo.state) {
@@ -593,7 +605,7 @@ impl Wallet {
 
         if !mismatches.is_empty() {
             return Err(BarkError::from(anyhow::anyhow!(
-                "refusing to unlock {} VTXO(s) not locked by the expected holder: {}",
+                "refusing to unlock {} VTXO(s): {}",
                 mismatches.len(),
                 mismatches.join(", "),
             )));
@@ -1813,7 +1825,12 @@ impl Wallet {
                 .exit_status(status.vtxo_id, include_history, include_transactions)
                 .await?
             {
-                Some(status) => result.push(status),
+                // Cancel or restart may race the per-row fetch. Classify the
+                // actual status returned to the caller using Bark's state sets.
+                Some((current, amount)) if list.includes(&current.state) => {
+                    result.push(types::ExitTransactionStatus::from_bark(current, amount))
+                }
+                Some(_) => continue,
                 None => warn!(
                     "[EXIT] Skipping exit for VTXO {}: the VTXO is gone",
                     status.vtxo_id
@@ -1832,7 +1849,7 @@ impl Wallet {
         vtxo_id: VtxoId,
         include_history: bool,
         include_transactions: bool,
-    ) -> Result<Option<types::ExitTransactionStatus>, BarkError> {
+    ) -> Result<Option<(bark::exit::ExitTransactionStatus, u64)>, BarkError> {
         let amount = match self.inner.get_vtxo_by_id(vtxo_id).await {
             Ok(vtxo) => vtxo.amount().to_sat(),
             Err(_)
@@ -1853,7 +1870,7 @@ impl Wallet {
             .get_exit_status(vtxo_id, include_history, include_transactions)
             .await
             .context("Get exit status failed")?;
-        Ok(status.map(|status| types::ExitTransactionStatus::from_bark(status, amount)))
+        Ok(status.map(|status| (status, amount)))
     }
 
     pub async fn transaction_status(
@@ -1899,8 +1916,10 @@ impl Wallet {
         include_transactions: bool,
     ) -> Result<Option<types::ExitTransactionStatus>, BarkError> {
         let vtxo_id_parsed = vtxo_id.parse::<VtxoId>().context("invalid vtxo id")?;
-        self.exit_status(vtxo_id_parsed, include_history, include_transactions)
-            .await
+        Ok(self
+            .exit_status(vtxo_id_parsed, include_history, include_transactions)
+            .await?
+            .map(|(status, amount)| types::ExitTransactionStatus::from_bark(status, amount)))
     }
 
     /// Build a PSBT claiming exited VTXOs to `address`.
@@ -2465,6 +2484,19 @@ mod tests {
     fn parse_vtxo_accepts_hex_and_roundtrips() {
         let vtxo = parse_vtxo(BOARD_VTXO_HEX).unwrap();
         assert_eq!(vtxo.serialize_hex(), BOARD_VTXO_HEX);
+    }
+
+    #[test]
+    fn exit_list_classifies_canceled_and_restarted_statuses() {
+        let tip = bark_bitcoin_ext::BlockHeight::new(1);
+        let canceled = bark::exit::ExitState::new_canceled(tip);
+        let restarted = bark::exit::ExitState::new_start(tip);
+        assert!(!ExitList::Live.includes(&canceled));
+        assert!(ExitList::Finished.includes(&canceled));
+        assert!(ExitList::Live.includes(&restarted));
+        assert!(!ExitList::Finished.includes(&restarted));
+        assert!(ExitList::All.includes(&canceled));
+        assert!(ExitList::All.includes(&restarted));
     }
 
     #[test]

@@ -329,7 +329,13 @@ impl Wallet {
             if remaining <= u32::from(self.inner.config().vtxo_exit_margin)
                 || !self.board_pending(txid).await?
             {
-                return Ok(FundingStatus::Closed);
+                // A concurrent sync can publish and finish the action between
+                // the first lookup and the checkpoint read. Recheck before
+                // telling the caller that the board closed without funding.
+                return Ok(match chain.refresh_tx_status(txid).await? {
+                    bark_bitcoin_ext::TxStatus::NotFound => FundingStatus::Closed,
+                    _ => FundingStatus::Published,
+                });
             }
             if !retry {
                 return Ok(FundingStatus::Unpublished);

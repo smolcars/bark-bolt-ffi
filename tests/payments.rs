@@ -723,7 +723,10 @@ fn live_htlc_claim_and_expired_refund() {
         for id in &ids {
             assert!(package.contains(&wallet.vtxo_encoded(id.clone()).await.unwrap()));
         }
-        assert!(wallet.unlock_vtxos(ids.clone(), None).await.is_err());
+        let error = wallet.unlock_vtxos(ids.clone(), None).await.unwrap_err();
+        for id in &ids {
+            assert!(error.message.contains(id), "{}", error.message);
+        }
         let stored = wallet.htlc_vtxos().await.unwrap();
         assert_eq!(stored.len(), 2);
         assert!(stored

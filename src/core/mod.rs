@@ -9,13 +9,33 @@ use anyhow::Context;
 
 use crate::error::BarkError;
 
-/// Bitcoin's extractor fills in empty scripts for unfinished inputs.
-/// Check finalization separately, as Bark does at the FFI boundary.
-pub(crate) fn ensure_psbt_finalized(psbt: &bitcoin::Psbt) -> anyhow::Result<()> {
-    for (index, input) in psbt.inputs.iter().enumerate() {
+/// A final field can be present but empty. Check the required unlocking
+/// data for known scripts without attempting to verify signatures. Use the
+/// original funding information when a signer strips the PSBT metadata.
+pub(crate) fn ensure_psbt_finalized(
+    signed: &bitcoin::Psbt,
+    original: &bitcoin::Psbt,
+) -> anyhow::Result<()> {
+    let funding = original
+        .iter_funding_utxos()
+        .zip(signed.iter_funding_utxos());
+    for (index, (input, (prior, current))) in signed.inputs.iter().zip(funding).enumerate() {
+        let sig = input.final_script_sig.as_ref();
+        let witness = input.final_script_witness.as_ref();
+        let finalized = match prior.or(current).map(|out| &out.script_pubkey) {
+            Ok(script) if script.is_p2wpkh() || script.is_p2wsh() || script.is_p2tr() => {
+                witness.is_some_and(|w| !w.is_empty())
+            }
+            Ok(script) if script.is_p2pkh() || script.is_p2pk() || script.is_p2sh() => {
+                sig.is_some_and(|s| !s.is_empty())
+            }
+            // Other scripts, including bare OP_TRUE and anchors, can require
+            // no unlocking data. Keep Bark's explicit final-marker rule.
+            _ => sig.is_some() || witness.is_some(),
+        };
         anyhow::ensure!(
-            input.final_script_sig.is_some() || input.final_script_witness.is_some(),
-            "PSBT is not finalized: input {index} has no final scriptSig or witness"
+            finalized,
+            "PSBT is not finalized: input {index} lacks a required final scriptSig or witness"
         );
     }
     Ok(())

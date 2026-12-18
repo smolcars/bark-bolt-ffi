@@ -313,8 +313,8 @@ class NoahP1ContractTest {
                     assertEquals(auth.mailboxId,wallet.mailboxAuthorizationAt(2000000000L).mailboxId)
                     assertFailsWith<BarkError> { wallet.mailboxAuthorizationAt(Long.MAX_VALUE) }
                     val receive = wallet.bolt11Invoice(2000uL,"Noah parity",expirySecs=900u)
-                    assertTrue(receive.expiresAt - System.currentTimeMillis()/1000 in 890L..910L)
                     val decoded = decodeBolt11Invoice(receive.invoice)
+                    assertEquals(receive.expiresAt, decoded.expiresAt.toLong())
                     assertEquals(receive.paymentHash, decoded.paymentHash)
                     assertEquals(2_000_000uL, decoded.amountMsat)
                     assertEquals(receive.amountSats, decoded.amountSats)
@@ -328,7 +328,9 @@ class NoahP1ContractTest {
                     assertNull(pending.movementId)
                     wallet.cancelLightningReceive(receive.paymentHash)
                     val custom = wallet.bolt11InvoiceWith(2000uL,Bolt11InvoiceOptions(description="Noah expiry",expirySecs=600u))
-                    assertTrue(custom.expiresAt - System.currentTimeMillis()/1000 in 590L..610L)
+                    val decodedCustom = decodeBolt11Invoice(custom.invoice)
+                    assertEquals(custom.expiresAt, decodedCustom.expiresAt.toLong())
+                    assertEquals(600uL, decodedCustom.expiresAt - decodedCustom.createdAt)
                     assertEquals(2000uL,custom.amountSats)
                     wallet.cancelLightningReceive(custom.paymentHash)
                     assertFailsWith<BarkError> { wallet.bolt11InvoiceWith(2000uL,Bolt11InvoiceOptions(expirySecs=49u*3600u)) }

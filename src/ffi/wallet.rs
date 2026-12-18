@@ -1225,7 +1225,9 @@ impl Wallet {
             .await
     }
 
-    /// The eligible inputs of startExitForEntireWallet, without starting it.
+    /// Preview eligible inputs without starting an exit. Bark skips VTXOs
+    /// whose full records it cannot load. In that case startExitForEntireWallet
+    /// fails before starting any exits.
     pub async fn entire_wallet_exit_vtxos(&self) -> Result<Vec<types::Vtxo>, BarkError> {
         self.run(|core| async move {
             let mut eligible = Vec::new();

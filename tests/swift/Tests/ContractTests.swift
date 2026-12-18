@@ -2,15 +2,37 @@ import Foundation
 import XCTest
 import BarkBoltFFI
 
+private enum ContractTimeout: Error {
+    case expired(String)
+}
+
+// An FFI call can outlive Swift cancellation. Stop waiting at the test
+// deadline even if the underlying wallet call is still running.
+private func within<T>(_ seconds: Int, _ name: String, operation: @escaping () async throws -> T) async throws -> T {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    let done = XCTestExpectation(description: name)
+    let work = Task {
+        defer { done.fulfill() }
+        return try await operation()
+    }
+    defer { work.cancel() }
+    let result = await XCTWaiter.fulfillment(of: [done], timeout: TimeInterval(seconds))
+    guard result == .completed, ContinuousClock.now <= deadline else {
+        throw ContractTimeout.expired(name)
+    }
+    return try await work.value
+}
+
 // watchmand registers the board asynchronously after confirmation.
 private func syncUntilRegistered(_ wallet: Wallet) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
-    repeat {
-        try await wallet.sync()
-        if try await wallet.pendingBoards().isEmpty { return }
-        try await Task.sleep(for: .milliseconds(100))
-    } while ContinuousClock.now < deadline
-    XCTFail("Board registration timed out")
+    try await within(30, "board registration") {
+        while true {
+            try await wallet.sync()
+            try Task.checkCancellation()
+            if try await wallet.pendingBoards().isEmpty { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+    }
 }
 
 final class ContractTests: XCTestCase {
@@ -350,8 +372,8 @@ extension ContractTests {
         XCTAssertEqual(auth.mailboxId, try wallet.mailboxAuthorizationAt(authorizationExpiry: 2000000000).mailboxId)
         XCTAssertThrowsError(try wallet.mailboxAuthorizationAt(authorizationExpiry: Int64.max))
         let invoice = try await wallet.bolt11Invoice(amountSats: 2000, description: "Noah parity", expirySecs: 900)
-        XCTAssertEqual(Double(invoice.expiresAt), Date().timeIntervalSince1970 + 900, accuracy: 10)
         let decoded = try decodeBolt11Invoice(invoice: invoice.invoice)
+        XCTAssertEqual(invoice.expiresAt, Int64(decoded.expiresAt))
         XCTAssertEqual(decoded.paymentHash, invoice.paymentHash)
         XCTAssertEqual(decoded.amountMsat, 2_000_000)
         XCTAssertEqual(decoded.amountSats, invoice.amountSats)
@@ -366,7 +388,9 @@ extension ContractTests {
         try await wallet.cancelLightningReceive(paymentHash: invoice.paymentHash)
         let custom = try await wallet.bolt11InvoiceWith(amountSats: 2000, options: Bolt11InvoiceOptions(description: "Noah expiry", expirySecs: 600))
         XCTAssertEqual(custom.amountSats, 2000)
-        XCTAssertEqual(Double(custom.expiresAt), Date().timeIntervalSince1970 + 600, accuracy: 10)
+        let decodedCustom = try decodeBolt11Invoice(invoice: custom.invoice)
+        XCTAssertEqual(custom.expiresAt, Int64(decodedCustom.expiresAt))
+        XCTAssertEqual(decodedCustom.expiresAt - decodedCustom.createdAt, 600)
         try await wallet.cancelLightningReceive(paymentHash: custom.paymentHash)
         do { _ = try await wallet.bolt11InvoiceWith(amountSats: 2000, options: Bolt11InvoiceOptions(expirySecs: 49 * 3600)); XCTFail("Expected the server to cap expiry") } catch is BarkError {}
         let id = try XCTUnwrap(board.vtxoIds.first)
@@ -649,7 +673,7 @@ extension ContractTests {
         try await recipient.runRefreshManager()
         let report = try await recipient.shutdownRefreshManager()
         XCTAssertTrue(report.failed.isEmpty)
-        let published = try await events.nextReport()
+        let published = try await within(10, "refresh report") { try await events.nextReport() }
         XCTAssertEqual(published, report)
         XCTAssertEqual(recipient.latestRefreshReport(), report)
         events.stop()

@@ -984,6 +984,7 @@ struct RejectedBoard {
     directory: tempfile::TempDir,
     mnemonic: String,
     settings: Config,
+    vtxo_ids: Vec<String>,
     inputs: Vec<OutPoint>,
     id: String,
     txid: String,
@@ -1057,10 +1058,20 @@ async fn rejected_board(node: Option<&ReorgNode>, inputs: usize) -> RejectedBoar
         wallet,
         mnemonic,
         settings,
+        vtxo_ids: failed.vtxo_ids,
         inputs: prepared.inputs,
         id,
         txid,
     }
+}
+
+async fn verify_registered_board(wallet: &Wallet, expected: &[String]) {
+    board::sync_until_registered(wallet).await;
+    let history = wallet.history().await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].status, "successful");
+    assert!(!expected.is_empty());
+    assert_eq!(history[0].output_vtxo_ids, expected);
 }
 
 #[test]
@@ -1073,6 +1084,7 @@ fn live_sync_can_publish_a_rejected_prepared_board_before_deadline() {
             directory: _directory,
             onchain,
             wallet,
+            vtxo_ids,
             id,
             txid,
             ..
@@ -1088,10 +1100,13 @@ fn live_sync_can_publish_a_rejected_prepared_board_before_deadline() {
             .unwrap()
             .iter()
             .any(|tx| tx.txid == txid));
-        wallet.discard_prepared_board(id).await.unwrap();
         regtest(&["generate", "6"]);
-        board::sync_until_registered(&wallet).await;
-        assert_eq!(wallet.history().await.unwrap().len(), 1);
+        verify_registered_board(&wallet, &vtxo_ids).await;
+        // A finished board has no checkpoint, but its funding is visible.
+        let result = wallet.submit_prepared_board(id.clone()).await.unwrap();
+        assert!(matches!(result.broadcast, BroadcastOutcome::Accepted));
+        assert_eq!(result.txid, txid);
+        wallet.discard_prepared_board(id).await.unwrap();
     });
 }
 
@@ -1214,8 +1229,7 @@ fn live_rejected_board_reopens_only_with_its_own_reservation() {
         );
         wallet.discard_prepared_board(board.id).await.unwrap();
         regtest(&["generate", "6"]);
-        board::sync_until_registered(&wallet).await;
-        assert_eq!(wallet.history().await.unwrap().len(), 1);
+        verify_registered_board(&wallet, &board.vtxo_ids).await;
     });
 }
 

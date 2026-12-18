@@ -39,9 +39,10 @@ or description hash, payee public key, and creation and expiry times in
 Unix seconds. Check expiry before paying. Use the paying wallet's
 `parsePaymentRequest` for network validation.
 
-`extractTxFromPsbt` and custom wallet signing callbacks now require a final
-scriptSig or witness on every input. Finish signing before extracting a
-transaction. This check alone cannot verify signatures.
+`extractTxFromPsbt` and custom wallet signing callbacks require a final
+scriptSig or witness on every input. For standard outputs such as P2WPKH
+and P2TR, supply a nonempty final witness. The SDK checks finalization
+without verifying signatures.
 
 ### Wallet inspection and recovery
 
@@ -55,7 +56,9 @@ Use `balanceSummary()` for spendable, needs-refresh, pending and total sats.
 Use `pendingArkoorReceives()` to distinguish missing registration from
 rejected or lost inputs. `syncPendingArkoorReceives()` and
 `syncPendingRecovery()` drive those parts of a sync separately.
-`entireWalletExitVtxos()` lists inputs eligible for a wallet-wide exit.
+`entireWalletExitVtxos()` previews eligible inputs. Bark can omit VTXOs
+whose full records are unreadable. In that case `startExitForEntireWallet()`
+fails before starting any exits.
 `listLiveExits` and `listFinishedExits` filter the exit history and accept
 the same detail flags as `listAllExits`.
 
@@ -199,7 +202,7 @@ BOLTFFI="$PWD/target/tools/boltffi" scripts/build-sdk.sh android --release
 ./gradlew :sdk:android:publishToMavenLocal :sdk:jvm:publishToMavenLocal
 ```
 
-Use `mavenLocal()` with `io.github.niteshbalusu11:bark-bolt-ffi-android:0.13.0`,
+Use `mavenLocal()` with `io.github.niteshbalusu11:bark-bolt-ffi-android:0.14.0`,
 or the host-specific `bark-bolt-ffi-jvm-darwin-arm64` / `bark-bolt-ffi-jvm-linux-x86_64`
 artifact. Import `io.github.niteshbalusu11.bark.*`. The Maven POM supplies the
 coroutines dependency. The Android AAR embeds all three JNI ABIs and consumer
@@ -351,9 +354,10 @@ Noah's application-level read-only check can remain as defence in depth.
 The SDK never recovers a hot rollback journal or creates a missing WAL index
 during preflight: files requiring that recovery fail before any writes. Existing
 WAL/index pairs, including zero-length WALs, are read with SQLite's read-only connection; closed WAL databases use
-an immutable connection to avoid creating sidecars. As with ordinary wallet open,
-the app must serialize opening against foreign database writers and file
-replacement.
+an immutable connection to avoid creating sidecars. Serialize inspection and
+open calls against external writers, including the last writer closing, and
+against file replacement. If the last writer closes between the file checks
+and the read, SQLite can recreate the WAL sidecars.
 
 ## Wallet balance in v0.3.0
 
