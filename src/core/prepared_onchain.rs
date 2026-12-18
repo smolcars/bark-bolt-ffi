@@ -36,11 +36,24 @@ pub(crate) async fn operation_guard(
 pub(crate) async fn attach_database(
     onchain: &std::sync::Arc<tokio::sync::RwLock<dyn OnchainWalletTrait>>,
     db: std::sync::Arc<dyn bark::persist::BarkPersister>,
+    owner: Option<&std::path::Path>,
 ) -> Result<(), BarkError> {
     let mut guard = onchain.write().await;
     if let Some(state) = (&mut *guard as &mut dyn std::any::Any).downcast_mut::<WalletState>() {
         state.board_databases.retain(|db| db.strong_count() > 0);
-        let inputs = board_inputs(&*db).await?;
+        // The retained BDK wallet may still hold this very reservation.
+        // Require the original wallet and signed PSBT, not just shared inputs.
+        let inputs = board_inputs(&*db, |psbt| {
+            state.prepared.values().any(|entry| {
+                !entry.recorded
+                    && entry
+                        .board
+                        .as_ref()
+                        .is_some_and(|board| board.owns_checkpoint(owner))
+                    && entry.psbt == *psbt
+            })
+        })
+        .await?;
         if inputs
             .iter()
             .any(|input| state.wallet.is_outpoint_locked(*input))
@@ -81,7 +94,10 @@ pub(crate) async fn check_board_inputs(
     Ok(())
 }
 
-async fn board_inputs(db: &dyn bark::persist::BarkPersister) -> anyhow::Result<Vec<OutPoint>> {
+async fn board_inputs(
+    db: &dyn bark::persist::BarkPersister,
+    already_reserved: impl Fn(&Psbt) -> bool,
+) -> anyhow::Result<Vec<OutPoint>> {
     let mut inputs = Vec::new();
     for checkpoint in db.get_all_wallet_action_checkpoints().await? {
         // Legacy checkpoints embed the funding transaction. New boards keep
@@ -92,6 +108,9 @@ async fn board_inputs(db: &dyn bark::persist::BarkPersister) -> anyhow::Result<V
                 .get_board(&board.id)
                 .await?
                 .context("missing pending board")?;
+            if already_reserved(&stored.funding_psbt) {
+                continue;
+            }
             &stored.funding_psbt.unsigned_tx
         } else if let Some(board) = checkpoint.as_board_legacy() {
             board.funding()?
@@ -191,13 +210,13 @@ impl WalletState {
     }
 
     pub async fn pending_board_inputs(&self) -> anyhow::Result<Vec<OutPoint>> {
-        let mut inputs = board_inputs(&*self.db).await?;
+        let mut inputs = board_inputs(&*self.db, |_| false).await?;
         for db in self
             .board_databases
             .iter()
             .filter_map(std::sync::Weak::upgrade)
         {
-            inputs.extend(board_inputs(&*db).await?);
+            inputs.extend(board_inputs(&*db, |_| false).await?);
         }
         Ok(inputs)
     }

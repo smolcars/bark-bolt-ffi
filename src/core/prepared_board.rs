@@ -26,17 +26,27 @@ pub(super) struct BoardPreparation {
 #[derive(Clone)]
 enum BoardSubmission {
     Ready(Box<bark::BoardFundingSession>),
-    /// Cosign was refused or the unpublished board reached its funding deadline.
+    /// Cosign was refused before Bark stored a board.
     Closed,
     /// Bark may have stored the board. Resubmitting could board twice.
     Uncertain,
     Submitted(Vec<String>),
 }
 
+impl BoardPreparation {
+    pub(super) fn owns_checkpoint(&self, owner: Option<&std::path::Path>) -> bool {
+        Some(self.owner.as_path()) == owner
+            && matches!(
+                self.submission,
+                BoardSubmission::Submitted(_) | BoardSubmission::Uncertain
+            )
+    }
+}
+
 enum FundingStatus {
     Published,
     Unpublished,
-    Expired,
+    Closed,
 }
 
 async fn set_submission(
@@ -306,18 +316,29 @@ impl Wallet {
         &self,
         txid: bitcoin::Txid,
         expiry: u32,
+        mut retry: bool,
     ) -> anyhow::Result<FundingStatus> {
         let chain = self.inner.chain();
-        chain.invalidate_caches().await;
-        let status = chain.refresh_tx_status(txid).await?;
-        if !matches!(status, bark_bitcoin_ext::TxStatus::NotFound) {
-            return Ok(FundingStatus::Published);
+        loop {
+            chain.invalidate_caches().await;
+            let status = chain.refresh_tx_status(txid).await?;
+            if !matches!(status, bark_bitcoin_ext::TxStatus::NotFound) {
+                return Ok(FundingStatus::Published);
+            }
+            let remaining = expiry.saturating_sub(chain.tip().await?.to_u32());
+            if remaining <= u32::from(self.inner.config().vtxo_exit_margin)
+                || !self.board_pending(txid).await?
+            {
+                return Ok(FundingStatus::Closed);
+            }
+            if !retry {
+                return Ok(FundingStatus::Unpublished);
+            }
+            // Only Bark can publish. It reopens the durable action under its
+            // lock, so even a tip rollback cannot resurrect a failed board.
+            self.inner.sync_pending_boards().await?;
+            retry = false;
         }
-        let remaining = expiry.saturating_sub(chain.tip().await?.to_u32());
-        if remaining <= u32::from(self.inner.config().vtxo_exit_margin) {
-            return Ok(FundingStatus::Expired);
-        }
-        Ok(FundingStatus::Unpublished)
     }
 
     pub async fn submit_prepared_board(&self, id: String) -> Result<types::BoardResult, BarkError> {
@@ -447,6 +468,7 @@ impl Wallet {
                 }
             }
         }
+        let retry = matches!(board.submission, BoardSubmission::Submitted(_));
         let vtxo_ids = match board.submission {
             BoardSubmission::Submitted(ids) => ids,
             BoardSubmission::Closed | BoardSubmission::Uncertain => {
@@ -513,25 +535,19 @@ impl Wallet {
         // Only record published funding. BDK can rebroadcast cached transactions
         // during a later sync, independently of Bark's funding deadline.
         let broadcast = match self
-            .funding_status(transaction.compute_txid(), board.expiry_height)
+            .funding_status(transaction.compute_txid(), board.expiry_height, retry)
             .await
         {
             Ok(FundingStatus::Published) => BroadcastOutcome::Accepted,
-            Ok(FundingStatus::Expired) => {
-                set_submission(&onchain, &id, BoardSubmission::Closed).await;
+            Ok(FundingStatus::Closed) => {
                 return Err(BarkError::typed(
                     BarkErrorCode::PreparedBoardChanged,
-                    "unpublished board reached its funding deadline; sync and discard",
+                    "unpublished board expired or no longer pending; sync and discard",
                 ));
             }
-            Ok(FundingStatus::Unpublished) => {
-                match self.inner.chain().broadcast_tx(&transaction).await {
-                    Ok(()) => BroadcastOutcome::Accepted,
-                    Err(error) => BroadcastOutcome::Failed {
-                        reason: format!("{error:#}"),
-                    },
-                }
-            }
+            Ok(FundingStatus::Unpublished) => BroadcastOutcome::Failed {
+                reason: "board accepted but funding is absent from the network; sync pending boards or retry submit".into(),
+            },
             Err(error) => BroadcastOutcome::Uncertain {
                 reason: format!("{error:#}"),
             },
@@ -554,15 +570,18 @@ impl Wallet {
         })
     }
 
-    /// Whether Bark stored a pending board or BOARD movement for this funding txid.
-    async fn board_recorded(&self, txid: bitcoin::Txid) -> anyhow::Result<bool> {
-        if self
+    async fn board_pending(&self, txid: bitcoin::Txid) -> anyhow::Result<bool> {
+        Ok(self
             .inner
             .pending_boards()
             .await?
             .iter()
-            .any(|board| board.funding_tx.compute_txid() == txid)
-        {
+            .any(|board| board.funding_tx.compute_txid() == txid))
+    }
+
+    /// Whether Bark stored a pending board or BOARD movement for this funding txid.
+    async fn board_recorded(&self, txid: bitcoin::Txid) -> anyhow::Result<bool> {
+        if self.board_pending(txid).await? {
             return Ok(true);
         }
         Ok(self.inner.history().await?.iter().any(|movement| {
@@ -602,10 +621,20 @@ impl Wallet {
                 .as_ref()
                 .is_some_and(|board| matches!(board.submission, BoardSubmission::Submitted(_)))
         {
-            return Err(BarkError::typed(
-                BarkErrorCode::Persistence,
-                "board accepted but funding not recorded; retry submit before discarding",
-            ));
+            // A failed action releases all reservations, even when a competing
+            // spend prevents submit from validating the original inputs.
+            let txid = entry.transaction.compute_txid();
+            if self.board_pending(txid).await?
+                || !matches!(
+                    self.inner.chain().refresh_tx_status(txid).await?,
+                    bark_bitcoin_ext::TxStatus::NotFound
+                )
+            {
+                return Err(BarkError::typed(
+                    BarkErrorCode::Persistence,
+                    "board accepted but funding not recorded; retry submit before discarding",
+                ));
+            }
         }
         if !entry.recorded {
             let transaction = entry.transaction.clone();

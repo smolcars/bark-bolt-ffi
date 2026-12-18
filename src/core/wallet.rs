@@ -167,12 +167,18 @@ impl Wallet {
         let network = network.into();
         let cfg = config.into_bark(network)?;
         let seed = seed_from_str(network, &mnemonic_or_seed)?;
-        let board_owner = args.datadir.as_ref().map(std::path::PathBuf::from);
+        let board_owner = args
+            .datadir
+            .as_ref()
+            .map(std::fs::canonicalize)
+            .transpose()
+            .context("invalid Ark data directory")?;
         let mut args = args.into_bark();
         let _onchain_operation =
             super::prepared_onchain::operation_guard(args.onchain.clone()).await;
         if let (Some(onchain), Some(db)) = (&args.onchain, &args.persister) {
-            super::prepared_onchain::attach_database(onchain, db.clone()).await?;
+            super::prepared_onchain::attach_database(onchain, db.clone(), board_owner.as_deref())
+                .await?;
         }
 
         // The seed recovery scan runs inside `bark::Wallet::open` and reports
@@ -231,10 +237,7 @@ impl Wallet {
             .unwrap_or(types::RecoveryStatus::NotRun);
         Ok(Self {
             inner,
-            board_owner: board_owner
-                .map(|path| path.canonicalize())
-                .transpose()
-                .context("invalid Ark data directory")?,
+            board_owner,
             recovery_status,
         })
     }

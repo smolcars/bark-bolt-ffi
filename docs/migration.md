@@ -539,19 +539,24 @@ failure. Check the transaction status before acting on either failure.
 `notAttempted(reason)` means setup failed before Bark's initial broadcast.
 For `uncertain(reason)`, sync and inspect pending boards and history.
 
-Retrying a submitted ID never creates a second movement. Sync or retry
-the same ID to record the published funding and release its locks. Until
-then, discard reports `persistence`. Once the tip plus `vtxoExitMargin`
-reaches expiry, a retry rejects missing funding with `preparedBoardChanged`.
-Sync to let Bark finish the failed board and discard the expired ID.
-Already published funding can still be recorded after the deadline.
+Retrying a submitted ID never creates a second movement. If funding is
+missing, the retry runs Bark's pending board sync, which can also advance
+other boards. Missing funding returns `preparedBoardChanged` once the tip
+plus `vtxoExitMargin` reaches expiry or the board is no longer pending.
+A rollback cannot revive a failed board. Sync to let Bark finish the failed
+board, then discard its ID to release any remaining unspent inputs.
+
+Sync or retry the same ID to record published funding, even after the
+deadline. Until then, discard reports `persistence`. Reopening the same
+Ark directory with a retained onchain wallet recognizes the original
+proposal's reservation and still rejects unrelated input locks.
 
 BDK `boardPsbt` submissions that overlap a pending board are also refused with
 `preparedInputsUnavailable`. Resume accepted boards with sync (or retry their
 prepared ID while it is alive); discard cannot replace a durable board. The
 external-PSBT replacement workflow requires a separate reservation-aware API.
-`discardPreparedBoard(id)` only releases unsubmitted inputs; after acceptance it
-forgets the ID and does not cancel Bark's durable board. Other handles for the
+`discardPreparedBoard(id)` releases unsubmitted or failed reservations.
+For recorded funding it forgets the ID and leaves Bark's durable board intact. Other handles for the
 same onchain database share reservations. Preparation requires a BDK onchain
 wallet; callback wallets return `unsupportedOperation`. A wallet created offline
 must sync once to pin both server identity keys before preparation; preparation

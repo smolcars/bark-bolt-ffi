@@ -215,12 +215,27 @@ different claims. Record them separately; do not mark one from evidence of anoth
   Repeat local SDK builds, API parity, live and host contracts after these
   changes.
 
+**Prepared board recovery follow-up**
+
+- In `src/core/prepared_board.rs`, use Bark's live funding action to publish
+  on retry. Preserve cache repair for published transactions. A removed
+  checkpoint must never fund a board, even when the tip rolls back. Let
+  discard release unrecorded reservations after terminal failure, including
+  boards with conflicting spends. Keep locks while persistence is unresolved.
+- In `src/core/{wallet,prepared_onchain}.rs`, attach a reopened wallet to
+  its own matching signed funding reservation. Match the canonical wallet
+  owner and exact stored PSBT. Refuse unrelated overlaps.
+- In `tests/prepared_board.rs` exercise terminal failure then rollback on a
+  disposable Bitcoin Core node, shared-handle restart, unrelated locks,
+  and disposal with one of two inputs spent. Check both funding status and
+  remaining input availability. Repeat SDK, live contracts and Rust checks.
+
 **Implementation and local results**
 
 The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
 lists the breaking calls, new APIs, refresh defaults and safe board workflow.
 The [validation record](validation/bark-093-2026-12-18.md) includes commands,
-transaction IDs and remaining limits. All 137 Rust tests with RegTest enabled,
+transaction IDs and remaining limits. All 140 Rust tests with RegTest enabled,
 20 Swift contracts and 19 JVM contracts passed. Both arm64 example apps built.
 All 19 tests also passed with the packaged JAR. The upgrade retained the
 fingerprint, transaction ID, single movement and 99,670 spendable sats.
@@ -229,6 +244,10 @@ recovery before expiry, refresh in both manual daemon start orders, fee
 selection, offline invoice decoding and unfinished PSBT rejection. Dropping
 a wallet now interrupts a stalled tip fetch. A pre-canceled worker produced
 no flush. Stale board fees and limits were refused before nonce acquisition.
+The separate board recovery rerun reproduced and fixed funding after tip
+rollback, rejection of a retained wallet's own reservation and stranded
+inputs after a competing spend. The original pending transaction recovered
+after reopen and unrelated overlaps were still rejected.
 The Android example connected and synced. The iOS example launched, but
 the simulator rejected touch input. Hosted CI, optimized release builds and
 publication are separate checks.

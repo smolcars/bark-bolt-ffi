@@ -1203,13 +1203,15 @@ impl Wallet {
         Ok(handoff.board.take().expect("prepared board handoff"))
     }
 
-    /// Commit to Bark and publish the reviewed transaction if still missing and safe.
+    /// Commit to Bark. Retrying unpublished funding syncs pending boards
+    /// while this board is still active and before the funding deadline.
     pub async fn submit_prepared_board(&self, id: String) -> Result<types::BoardResult, BarkError> {
         self.run(|core| async move { core.submit_prepared_board(id).await })
             .await
     }
 
-    /// Releases an unsubmitted board; cannot undo a durable board or a broadcast.
+    /// Release unsubmitted or failed board inputs, or forget a recorded board.
+    /// This cannot cancel a pending board or undo a broadcast.
     pub async fn discard_prepared_board(&self, id: String) -> Result<(), BarkError> {
         self.run(|core| async move { core.discard_prepared_board(id).await })
             .await
