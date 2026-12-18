@@ -1,9 +1,9 @@
 # Installing and migrating
 
-Source builds use [Bark 0.9.3](https://gitlab.com/ark-bitcoin/bark/-/tags/lib-0.9.3)
+SDK v0.14.0 uses [Bark 0.9.3](https://gitlab.com/ark-bitcoin/bark/-/tags/lib-0.9.3)
 (`cc63468c0fb84af6cceb68cfea2e2903dc55eeef`) through BoltFFI 0.31.1.
-The v0.13.0 packages below still use Bark 0.9.0. Build both the bindings and
-native libraries locally for this migration. Never mix the two versions.
+The API and ABI have changed since v0.13.0. Install matching bindings
+and native libraries for [Swift](#swift) or [Kotlin](#kotlin).
 
 ## Bark 0.9.3 (v0.14.0)
 
@@ -16,7 +16,7 @@ Back up the wallet before first open.
 Bark migrates existing SQLite databases in place, adding `bark_board` (44)
 and `bark_htlc_preimage` (45). Pending legacy boards keep their original
 funding transaction. Downgrading a migrated database is untested.
-The [local validation record](validation/bark-093-2026-12-18.md) covers a
+The [validation record](validation/bark-093-2026-12-18.md) covers a
 pending board carried across the upgrade and a self-signed refresh.
 
 ### Swift and Kotlin changes since v0.13.0
@@ -179,10 +179,11 @@ canceled. CLI, REST and admin commands remain upstream.
 ## Swift
 
 Add `https://github.com/smolcars/bark-bolt-ffi` in Xcode's package dependencies,
-select version 0.13.0, and link the `BarkBoltFFI` product. In a package manifest:
+select version 0.14.0 and link the `BarkBoltFFI` product. To pin SwiftPM to
+the release, use the following entries in your package manifest.
 
 ```swift
-.package(url: "https://github.com/smolcars/bark-bolt-ffi.git", exact: "0.13.0")
+.package(url: "https://github.com/smolcars/bark-bolt-ffi.git", exact: "0.14.0")
 // Target dependency:
 .product(name: "BarkBoltFFI", package: "bark-bolt-ffi")
 ```
@@ -211,9 +212,9 @@ R8 rules. JVM JARs contain the native library for the build host; choose a JAR
 matching the deployment OS/architecture. Linux CI builds on Ubuntu24.04; rebuild
 locally when targeting an older libc. Maven Central publication is separate.
 GitHub releases attach versioned AAR/JAR/POM files. Verify the
-[v0.13.0 assets](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.13.0)
-against the release SHA256SUMS. Releases attach the Linux x86_64 JVM JAR;
-build the Darwin JVM JAR from source. Use matching v0.13.0 bindings/native binaries,
+[v0.14.0 assets](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.14.0)
+against `SHA256SUMS`. The release includes the Linux x86_64 JVM JAR.
+Build the Darwin JVM JAR from source. Use matching v0.14.0 bindings and native binaries,
 including on Swift. 0.7.0 changed the ABI of `BarkError`, `ExitProgressStatus`, `EmergencyExitFeeEstimate` and `BroadcastOutcome`; 0.7.1, 0.7.2 and 0.7.3 do not change it further, 0.8.0 only adds two `Wallet` methods, 0.9.0 only adds `Wallet.nextUnusedAddress()` and `OnchainWallet.nextUnusedAddress()`, 0.10.0 only adds `Wallet.trustAndAdoptServerVtxoStatus()` with its `ServerStatusAdoption` and `VtxoInFlightState` enums, and 0.11.0 only adds `Wallet.presignEmergencyExit()`, `Wallet.remainingExitTransactions()` and `Wallet.bolt11InvoiceWith()` with their records and `PresignedExitStatus` enum. 0.12.0 breaks the API for Bark 0.9.0: see [its section](#bark-090-v0120). 0.13.0 adds `RoundState.inputVtxoIds` (ABI change on `RoundState`; see [CHANGELOG.md](../CHANGELOG.md#0130)). GitHub Actions also uploads artifacts and
 example APKs. To use a downloaded AAR or JVM JAR directly, include it as a local
 file dependency and declare `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2`

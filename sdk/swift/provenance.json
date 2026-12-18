@@ -1,21 +1,21 @@
 {
-  "archive_sha256": "af02a870258ec20ab69c411b22a83b7c4d8aafa9e0eb7af435b6c5c109f3851d",
-  "bark": "0.9.0",
-  "bark_revision": "bee6aeaeb303f6c3bc87f9ac1f005185238bbf11",
+  "archive_sha256": "b5e061718ca488d36b4277a27ee42b07aa97953fdaf10902fe2c23a62f5c56af",
+  "bark": "0.9.3",
+  "bark_revision": "cc63468c0fb84af6cceb68cfea2e2903dc55eeef",
   "boltffi": "0.31.1",
   "files": {
     "FFI/discovery.c": "04bd35ec8619b7338d45d06da982daad26d980198e2a36704386226dcb1fe7ff",
     "FFI/include/ffi.h": "3b58b81a2b64c08441bcb57f4209b6b46498886863aac468dfbf7c15fc8e981e",
     "FFI/include/module.modulemap": "5417b8b003a67199f854575adaccfee47a51c147be3025bcc34bbb8903e2cc8b",
-    "Sources/BoltFFI/BarkBoltFfiBoltFFI.swift": "8d980cf48d314192a97a9554060ec27b50c15f16675ab3430ca22f4d81c36055",
+    "Sources/BoltFFI/BarkBoltFfiBoltFFI.swift": "b1cd206587c8ffe3f32de3dcab5fa00df632abf787000b3a4ccdb572c3968c6b",
     "Sources/BoltFFI/Concurrency.swift": "a21884907d371360fab069b9ea83a4a0dfc01ba04c2057ab39327d610ed5e0f6",
     "Sources/BoltFFI/Mailbox.swift": "0e335111146baeeee909180894f85d40bea7d2982dc4c0b382f0be80206031db"
   },
   "minimum_ios": "16.0",
   "minimum_macos": "13.0",
-  "package_sha256": "c73bc9d38df9d6188296d8df836ce0a1ecda3ff51f2c8659d647ae43777f30dc",
+  "package_sha256": "d6d7ef2215966c5a66dd11ecfa6da02c1ab70704bc5c1e79506353f2b2a7528c",
   "profile": "release",
   "rust": "1.99.1",
-  "source_sha256": "473066630e3058c3fcf393e787a70cc66bfd86527e213d3a36b4eb7fe2cffa03",
-  "version": "0.13.0"
+  "source_sha256": "33620db8516af7ed4b02ad8e5f2e78fc868d517b4eef602d29e7e100e645877e",
+  "version": "0.14.0"
 }

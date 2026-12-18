@@ -16,14 +16,19 @@ transaction/PSBT validation, SQLite persistence and native datadir locking.
 
 ## Install
 
-Build SDK v0.14.0 from source to use Bark 0.9.3. The published
-v0.13.0 packages still contain Bark 0.9.0. Read the
-[upgrade notes](docs/migration.md#bark-093-v0140) before boarding.
+SDK v0.14.0 uses Bark 0.9.3 and changes the API and ABI. Upgrade bindings
+and native libraries together. Back up the wallet database before opening
+it and check the [provider requirements](docs/migration.md#bark-093-v0140)
+before boarding.
 
-Swift: add `https://github.com/smolcars/bark-bolt-ffi` in Xcode and link
-`BarkBoltFFI`. The root SwiftPM package uses the versioned, checksummed release
-XCFramework. Kotlin: build the AAR/JVM JAR below, or download [versioned release artifacts](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.13.0);
-[the migration guide](docs/migration.md) documents local Maven publication.
+**Swift** — Add `https://github.com/smolcars/bark-bolt-ffi` in Xcode,
+select version 0.14.0 and link `BarkBoltFFI`. SwiftPM downloads the
+XCFramework and verifies its checksum.
+
+**Kotlin** — Download the Android AAR or Linux x86_64 JVM JAR from
+[v0.14.0](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.14.0)
+and verify it against `SHA256SUMS`. See the [Kotlin guide](docs/migration.md#kotlin)
+for dependencies and local Maven publication.
 
 ## Local build
 

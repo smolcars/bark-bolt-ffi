@@ -16,7 +16,7 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "BarkBoltFFIFFIBinary",
-            url: "https://github.com/smolcars/bark-bolt-ffi/releases/download/v0.13.0/BarkBoltFFI.xcframework.zip", checksum: "af02a870258ec20ab69c411b22a83b7c4d8aafa9e0eb7af435b6c5c109f3851d"
+            url: "https://github.com/smolcars/bark-bolt-ffi/releases/download/v0.14.0/BarkBoltFFI.xcframework.zip", checksum: "b5e061718ca488d36b4277a27ee42b07aa97953fdaf10902fe2c23a62f5c56af"
         ),
         .target(
             name: "BarkBoltFFIFFI",

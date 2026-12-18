@@ -288,8 +288,18 @@ without its witness. They now check the redeem script and require the
 witness. Swift and JVM consumers extracted the same transaction as Bitcoin
 Core and rejected both unfinished variants.
 The Android example connected and synced. The iOS example launched, but
-the simulator rejected touch input. Hosted CI, optimized release builds and
-publication are separate checks.
+the local simulator rejected touch input.
+
+**Release verification**
+
+- [x] Merge [PR #16](https://github.com/smolcars/bark-bolt-ffi/pull/16)
+  after all five checks passed. Both reviewers approved `e993221`.
+- [x] Verify all four jobs in the [main build](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50405064015)
+  for `9cb6b27`, including iOS app and Android emulator tests.
+- [x] Stage the SwiftPM package and SDK artifacts from main CI. Both
+  Actions archive digests, five Apple slices, three Android ABIs, Linux JVM
+  library and Maven coordinates passed verification.
+- [ ] Publish v0.14.0 and verify the public downloads and clean consumers.
 
 ### 35 — RoundState input VTXO IDs (v0.13.0)
 

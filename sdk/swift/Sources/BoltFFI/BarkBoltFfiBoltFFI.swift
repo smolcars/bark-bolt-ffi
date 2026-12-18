@@ -93,13 +93,20 @@ public struct WalletSnapshotExpectation: Hashable, Equatable, Sendable {
 
 public struct Config: Hashable, Equatable, Sendable {
     public var serverAddress: String
-    public var serverAccessToken: String?
     public var esploraAddress: String?
     public var bitcoindAddress: String?
     public var bitcoindCookiefile: String?
     public var bitcoindUser: String?
     public var bitcoindPass: String?
     public var vtxoRefreshExpiryThreshold: UInt16?
+    /// Blocks reserved for early refresh before the scheduled round.
+    public var vtxoRefreshScheduleMargin: UInt16?
+    /// Maximum spread of expiries grouped in a scheduled refresh, in blocks.
+    public var vtxoRefreshParticipationDelta: UInt16?
+    /// Blocks a scheduled refresh may run late before it is stale.
+    public var vtxoRefreshScheduleGrace: UInt16?
+    /// Early refresh policy for maintenance and the daemon. Defaults to self-signed.
+    public var autoRefreshStrategy: AutoRefreshStrategy?
     public var vtxoExitMargin: UInt16?
     public var htlcRecvClaimDelta: UInt16?
     /// Blocks from the tip until a new board's VTXO expires, capped at the
@@ -128,13 +135,16 @@ public struct Config: Hashable, Equatable, Sendable {
 
     public init(
         serverAddress: String,
-        serverAccessToken: String? = nil,
         esploraAddress: String? = nil,
         bitcoindAddress: String? = nil,
         bitcoindCookiefile: String? = nil,
         bitcoindUser: String? = nil,
         bitcoindPass: String? = nil,
         vtxoRefreshExpiryThreshold: UInt16? = nil,
+        vtxoRefreshScheduleMargin: UInt16? = nil,
+        vtxoRefreshParticipationDelta: UInt16? = nil,
+        vtxoRefreshScheduleGrace: UInt16? = nil,
+        autoRefreshStrategy: AutoRefreshStrategy? = nil,
         vtxoExitMargin: UInt16? = nil,
         htlcRecvClaimDelta: UInt16? = nil,
         boardLifetime: UInt16? = nil,
@@ -148,13 +158,16 @@ public struct Config: Hashable, Equatable, Sendable {
         vtxoKeyGapLimit: UInt32? = nil
     ) {
         self.serverAddress = serverAddress
-        self.serverAccessToken = serverAccessToken
         self.esploraAddress = esploraAddress
         self.bitcoindAddress = bitcoindAddress
         self.bitcoindCookiefile = bitcoindCookiefile
         self.bitcoindUser = bitcoindUser
         self.bitcoindPass = bitcoindPass
         self.vtxoRefreshExpiryThreshold = vtxoRefreshExpiryThreshold
+        self.vtxoRefreshScheduleMargin = vtxoRefreshScheduleMargin
+        self.vtxoRefreshParticipationDelta = vtxoRefreshParticipationDelta
+        self.vtxoRefreshScheduleGrace = vtxoRefreshScheduleGrace
+        self.autoRefreshStrategy = autoRefreshStrategy
         self.vtxoExitMargin = vtxoExitMargin
         self.htlcRecvClaimDelta = htlcRecvClaimDelta
         self.boardLifetime = boardLifetime
@@ -171,13 +184,16 @@ public struct Config: Hashable, Equatable, Sendable {
     @inlinable static func decode(from reader: inout WireReader) -> Config {
         Config(
             serverAddress: reader.readString(),
-            serverAccessToken: reader.readOptional { reader in reader.readString() },
             esploraAddress: reader.readOptional { reader in reader.readString() },
             bitcoindAddress: reader.readOptional { reader in reader.readString() },
             bitcoindCookiefile: reader.readOptional { reader in reader.readString() },
             bitcoindUser: reader.readOptional { reader in reader.readString() },
             bitcoindPass: reader.readOptional { reader in reader.readString() },
             vtxoRefreshExpiryThreshold: reader.readOptional { reader in reader.readU16() },
+            vtxoRefreshScheduleMargin: reader.readOptional { reader in reader.readU16() },
+            vtxoRefreshParticipationDelta: reader.readOptional { reader in reader.readU16() },
+            vtxoRefreshScheduleGrace: reader.readOptional { reader in reader.readU16() },
+            autoRefreshStrategy: reader.readOptional { reader in AutoRefreshStrategy(rawValue: reader.readI32())! },
             vtxoExitMargin: reader.readOptional { reader in reader.readU16() },
             htlcRecvClaimDelta: reader.readOptional { reader in reader.readU16() },
             boardLifetime: reader.readOptional { reader in reader.readU16() },
@@ -194,13 +210,16 @@ public struct Config: Hashable, Equatable, Sendable {
 
     @inlinable func encode(to writer: inout WireWriter) {
         writer.writeString(self.serverAddress)
-        writer.writeOptional(self.serverAccessToken) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeOptional(self.esploraAddress) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeOptional(self.bitcoindAddress) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeOptional(self.bitcoindCookiefile) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeOptional(self.bitcoindUser) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeOptional(self.bitcoindPass) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeOptional(self.vtxoRefreshExpiryThreshold) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
+        writer.writeOptional(self.vtxoRefreshScheduleMargin) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
+        writer.writeOptional(self.vtxoRefreshParticipationDelta) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
+        writer.writeOptional(self.vtxoRefreshScheduleGrace) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
+        writer.writeOptional(self.autoRefreshStrategy) { writer, boltffiValue0 in writer.writeI32(boltffiValue0.rawValue) }
         writer.writeOptional(self.vtxoExitMargin) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
         writer.writeOptional(self.htlcRecvClaimDelta) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
         writer.writeOptional(self.boardLifetime) { writer, boltffiValue0 in writer.writeU16(boltffiValue0) }
@@ -279,6 +298,28 @@ public struct BarkError: Hashable, Equatable, Sendable, Error {
     }
 }
 
+public struct DatadirInfo: Hashable, Equatable, Sendable {
+    public var dbFile: String
+    public var network: Network
+    public var fingerprint: String
+
+    public init(dbFile: String, network: Network, fingerprint: String) {
+        self.dbFile = dbFile
+        self.network = network
+        self.fingerprint = fingerprint
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> DatadirInfo {
+        DatadirInfo(dbFile: reader.readString(), network: Network(rawValue: reader.readI32())!, fingerprint: reader.readString())
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.dbFile)
+        writer.writeI32(self.network.rawValue)
+        writer.writeString(self.fingerprint)
+    }
+}
+
 /// Optional arguments for [`Wallet::open`], mirroring [`bark::OpenWalletArgs`].
 ///
 /// Every field has a default, so callers only set what they need.
@@ -338,6 +379,371 @@ public struct WalletOpenArgs: Hashable, Equatable, Sendable {
         writer.writeBool(self.createIfNotExists)
         writer.writeBool(self.createWithoutServer)
         writer.writeBool(self.skipRecovery)
+    }
+}
+
+/// Signed BOLT11 fields. Amountless invoices leave both amounts absent.
+public struct Bolt11InvoiceDetails: Hashable, Equatable, Sendable {
+    public var paymentHash: String
+    public var amountMsat: UInt64?
+    /// The millisatoshi amount rounded up to whole sats.
+    public var amountSats: UInt64?
+    public var description: String?
+    public var descriptionHash: String?
+    public var payeePubkey: String
+    /// Unix seconds.
+    public var createdAt: UInt64
+    /// Absolute Unix seconds.
+    public var expiresAt: UInt64
+
+    public init(
+        paymentHash: String,
+        amountMsat: UInt64?,
+        amountSats: UInt64?,
+        description: String?,
+        descriptionHash: String?,
+        payeePubkey: String,
+        createdAt: UInt64,
+        expiresAt: UInt64
+    ) {
+        self.paymentHash = paymentHash
+        self.amountMsat = amountMsat
+        self.amountSats = amountSats
+        self.description = description
+        self.descriptionHash = descriptionHash
+        self.payeePubkey = payeePubkey
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> Bolt11InvoiceDetails {
+        Bolt11InvoiceDetails(
+            paymentHash: reader.readString(),
+            amountMsat: reader.readOptional { reader in reader.readU64() },
+            amountSats: reader.readOptional { reader in reader.readU64() },
+            description: reader.readOptional { reader in reader.readString() },
+            descriptionHash: reader.readOptional { reader in reader.readString() },
+            payeePubkey: reader.readString(),
+            createdAt: reader.readU64(),
+            expiresAt: reader.readU64()
+        )
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.paymentHash)
+        writer.writeOptional(self.amountMsat) { writer, boltffiValue0 in writer.writeU64(boltffiValue0) }
+        writer.writeOptional(self.amountSats) { writer, boltffiValue0 in writer.writeU64(boltffiValue0) }
+        writer.writeOptional(self.description) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeOptional(self.descriptionHash) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeString(self.payeePubkey)
+        writer.writeU64(self.createdAt)
+        writer.writeU64(self.expiresAt)
+    }
+}
+
+/// Two-user HTLC policy. The contract expiry is distinct from the VTXO expiry.
+public struct HtlcPolicy: Hashable, Equatable, Sendable {
+    public var claimPubkey: String
+    public var refundPubkey: String
+    public var paymentHash: String
+    public var expiryHeight: UInt32
+    public var claimExitDelta: UInt32
+
+    public init(
+        claimPubkey: String,
+        refundPubkey: String,
+        paymentHash: String,
+        expiryHeight: UInt32,
+        claimExitDelta: UInt32
+    ) {
+        self.claimPubkey = claimPubkey
+        self.refundPubkey = refundPubkey
+        self.paymentHash = paymentHash
+        self.expiryHeight = expiryHeight
+        self.claimExitDelta = claimExitDelta
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> HtlcPolicy {
+        HtlcPolicy(
+            claimPubkey: reader.readString(),
+            refundPubkey: reader.readString(),
+            paymentHash: reader.readString(),
+            expiryHeight: reader.readU32(),
+            claimExitDelta: reader.readU32()
+        )
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.claimPubkey)
+        writer.writeString(self.refundPubkey)
+        writer.writeString(self.paymentHash)
+        writer.writeU32(self.expiryHeight)
+        writer.writeU32(self.claimExitDelta)
+    }
+}
+
+public struct PendingHtlcSend: Hashable, Equatable, Sendable {
+    public var id: String
+    public var phase: HtlcSendPhase
+    public var amountSats: UInt64
+    public var policy: HtlcPolicy
+    public var inputVtxoIds: [String]
+    public var movementId: UInt32?
+    /// Available for export via vtxoEncoded once Bark stores the HTLC.
+    public var htlcVtxoIds: [String]
+
+    public init(
+        id: String,
+        phase: HtlcSendPhase,
+        amountSats: UInt64,
+        policy: HtlcPolicy,
+        inputVtxoIds: [String],
+        movementId: UInt32?,
+        htlcVtxoIds: [String]
+    ) {
+        self.id = id
+        self.phase = phase
+        self.amountSats = amountSats
+        self.policy = policy
+        self.inputVtxoIds = inputVtxoIds
+        self.movementId = movementId
+        self.htlcVtxoIds = htlcVtxoIds
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> PendingHtlcSend {
+        PendingHtlcSend(
+            id: reader.readString(),
+            phase: HtlcSendPhase(rawValue: reader.readI32())!,
+            amountSats: reader.readU64(),
+            policy: HtlcPolicy.decode(from: &reader),
+            inputVtxoIds: reader.readArray { reader in reader.readString() },
+            movementId: reader.readOptional { reader in reader.readU32() },
+            htlcVtxoIds: reader.readArray { reader in reader.readString() }
+        )
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.id)
+        writer.writeI32(self.phase.rawValue)
+        writer.writeU64(self.amountSats)
+        self.policy.encode(to: &writer)
+        writer.writeArray(self.inputVtxoIds) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeOptional(self.movementId) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeArray(self.htlcVtxoIds) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+    }
+}
+
+public struct PendingHtlcReceive: Hashable, Equatable, Sendable {
+    public var id: String
+    public var paymentHash: String
+    public var htlcVtxoIds: [String]
+    public var phase: HtlcReceivePhase
+
+    public init(
+        id: String,
+        paymentHash: String,
+        htlcVtxoIds: [String],
+        phase: HtlcReceivePhase
+    ) {
+        self.id = id
+        self.paymentHash = paymentHash
+        self.htlcVtxoIds = htlcVtxoIds
+        self.phase = phase
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> PendingHtlcReceive {
+        PendingHtlcReceive(
+            id: reader.readString(),
+            paymentHash: reader.readString(),
+            htlcVtxoIds: reader.readArray { reader in reader.readString() },
+            phase: HtlcReceivePhase(rawValue: reader.readI32())!
+        )
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.id)
+        writer.writeString(self.paymentHash)
+        writer.writeArray(self.htlcVtxoIds) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeI32(self.phase.rawValue)
+    }
+}
+
+/// The received package can include invalid or lost inputs. Only Bark's
+/// balance after registration determines spendability.
+public struct PendingArkoorReceive: Hashable, Equatable, Sendable {
+    public var id: String
+    public var phase: ArkoorReceivePhase
+    public var vtxoIds: [String]
+    public var invalid: [String]
+    public var registered: [String]
+    public var lost: [String]
+
+    public init(
+        id: String,
+        phase: ArkoorReceivePhase,
+        vtxoIds: [String],
+        invalid: [String],
+        registered: [String],
+        lost: [String]
+    ) {
+        self.id = id
+        self.phase = phase
+        self.vtxoIds = vtxoIds
+        self.invalid = invalid
+        self.registered = registered
+        self.lost = lost
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> PendingArkoorReceive {
+        PendingArkoorReceive(
+            id: reader.readString(),
+            phase: ArkoorReceivePhase(rawValue: reader.readI32())!,
+            vtxoIds: reader.readArray { reader in reader.readString() },
+            invalid: reader.readArray { reader in reader.readString() },
+            registered: reader.readArray { reader in reader.readString() },
+            lost: reader.readArray { reader in reader.readString() }
+        )
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.id)
+        writer.writeI32(self.phase.rawValue)
+        writer.writeArray(self.vtxoIds) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeArray(self.invalid) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeArray(self.registered) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeArray(self.lost) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+    }
+}
+
+public struct RefreshRefusal: Hashable, Equatable, Sendable {
+    public var inputVtxoIds: [String]
+    public var scheduledHeight: UInt32?
+    public var error: String
+
+    public init(inputVtxoIds: [String], scheduledHeight: UInt32?, error: String) {
+        self.inputVtxoIds = inputVtxoIds
+        self.scheduledHeight = scheduledHeight
+        self.error = error
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> RefreshRefusal {
+        RefreshRefusal(inputVtxoIds: reader.readArray { reader in reader.readString() }, scheduledHeight: reader.readOptional { reader in reader.readU32() }, error: reader.readString())
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeArray(self.inputVtxoIds) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeOptional(self.scheduledHeight) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeString(self.error)
+    }
+}
+
+public struct ExcludedRefreshInput: Hashable, Equatable, Sendable {
+    public var vtxoId: String
+    public var scheduledHeight: UInt32?
+
+    public init(vtxoId: String, scheduledHeight: UInt32?) {
+        self.vtxoId = vtxoId
+        self.scheduledHeight = scheduledHeight
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> ExcludedRefreshInput {
+        ExcludedRefreshInput(vtxoId: reader.readString(), scheduledHeight: reader.readOptional { reader in reader.readU32() })
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.vtxoId)
+        writer.writeOptional(self.scheduledHeight) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+    }
+}
+
+public struct RefreshCleanupFailure: Hashable, Equatable, Sendable {
+    public var roundStateId: UInt32
+    public var error: String
+
+    public init(roundStateId: UInt32, error: String) {
+        self.roundStateId = roundStateId
+        self.error = error
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> RefreshCleanupFailure {
+        RefreshCleanupFailure(roundStateId: reader.readU32(), error: reader.readString())
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeU32(self.roundStateId)
+        writer.writeString(self.error)
+    }
+}
+
+/// Result of one schedule flush. Check stale and unrefreshable for VTXOs
+/// that may need to exit even when the flush itself succeeded.
+public struct RefreshReport: Hashable, Equatable, Sendable {
+    public var submitted: [UInt32]
+    public var replaced: [UInt32]
+    public var deferred: [RefreshRefusal]
+    public var excluded: [ExcludedRefreshInput]
+    public var failed: [RefreshRefusal]
+    public var stale: [UInt32]
+    public var uncovered: [UInt32]
+    public var unrefreshable: [String]
+    public var cleanupFailed: [RefreshCleanupFailure]
+    public var roundsDisabled: Bool
+    public var passLimitReached: Bool
+
+    public init(
+        submitted: [UInt32],
+        replaced: [UInt32],
+        deferred: [RefreshRefusal],
+        excluded: [ExcludedRefreshInput],
+        failed: [RefreshRefusal],
+        stale: [UInt32],
+        uncovered: [UInt32],
+        unrefreshable: [String],
+        cleanupFailed: [RefreshCleanupFailure],
+        roundsDisabled: Bool,
+        passLimitReached: Bool
+    ) {
+        self.submitted = submitted
+        self.replaced = replaced
+        self.deferred = deferred
+        self.excluded = excluded
+        self.failed = failed
+        self.stale = stale
+        self.uncovered = uncovered
+        self.unrefreshable = unrefreshable
+        self.cleanupFailed = cleanupFailed
+        self.roundsDisabled = roundsDisabled
+        self.passLimitReached = passLimitReached
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> RefreshReport {
+        RefreshReport(
+            submitted: reader.readArray { reader in reader.readU32() },
+            replaced: reader.readArray { reader in reader.readU32() },
+            deferred: reader.readArray { reader in RefreshRefusal.decode(from: &reader) },
+            excluded: reader.readArray { reader in ExcludedRefreshInput.decode(from: &reader) },
+            failed: reader.readArray { reader in RefreshRefusal.decode(from: &reader) },
+            stale: reader.readArray { reader in reader.readU32() },
+            uncovered: reader.readArray { reader in reader.readU32() },
+            unrefreshable: reader.readArray { reader in reader.readString() },
+            cleanupFailed: reader.readArray { reader in RefreshCleanupFailure.decode(from: &reader) },
+            roundsDisabled: reader.readBool(),
+            passLimitReached: reader.readBool()
+        )
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeArray(self.submitted) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeArray(self.replaced) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeArray(self.deferred) { writer, boltffiValue0 in boltffiValue0.encode(to: &writer) }
+        writer.writeArray(self.excluded) { writer, boltffiValue0 in boltffiValue0.encode(to: &writer) }
+        writer.writeArray(self.failed) { writer, boltffiValue0 in boltffiValue0.encode(to: &writer) }
+        writer.writeArray(self.stale) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeArray(self.uncovered) { writer, boltffiValue0 in writer.writeU32(boltffiValue0) }
+        writer.writeArray(self.unrefreshable) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeArray(self.cleanupFailed) { writer, boltffiValue0 in boltffiValue0.encode(to: &writer) }
+        writer.writeBool(self.roundsDisabled)
+        writer.writeBool(self.passLimitReached)
     }
 }
 
@@ -437,6 +843,43 @@ public struct Balance: Hashable, Equatable, Sendable {
     }
 }
 
+public struct BalanceSummary: Hashable, Equatable, Sendable {
+    public var spendableSats: UInt64
+    public var needsRefreshSats: UInt64
+    public var pendingSats: UInt64
+    public var totalSats: UInt64
+
+    public init(
+        spendableSats: UInt64,
+        needsRefreshSats: UInt64,
+        pendingSats: UInt64,
+        totalSats: UInt64
+    ) {
+        self.spendableSats = spendableSats
+        self.needsRefreshSats = needsRefreshSats
+        self.pendingSats = pendingSats
+        self.totalSats = totalSats
+    }
+
+    @usableFromInline init(fromC c: ___BalanceSummary) {
+        self.init(
+            spendableSats: c.spendable_sats,
+            needsRefreshSats: c.needs_refresh_sats,
+            pendingSats: c.pending_sats,
+            totalSats: c.total_sats
+        )
+    }
+
+    @usableFromInline var cValue: ___BalanceSummary {
+        ___BalanceSummary(
+            spendable_sats: spendableSats,
+            needs_refresh_sats: needsRefreshSats,
+            pending_sats: pendingSats,
+            total_sats: totalSats
+        )
+    }
+}
+
 public struct Vtxo: Hashable, Equatable, Sendable {
     public var serverPubkey: String
     public var exitDelta: UInt32
@@ -446,6 +889,8 @@ public struct Vtxo: Hashable, Equatable, Sendable {
     public var amountSats: UInt64
     public var expiryHeight: UInt32
     public var kind: String
+    public var userPubkey: String?
+    public var htlcPolicy: HtlcPolicy?
     public var state: VtxoState
     /// Genesis chain length. Compare against `ArkInfo.max_vtxo_exit_depth` to
     /// detect VTXOs nearing the server's OOR-cosign refusal threshold.
@@ -468,6 +913,8 @@ public struct Vtxo: Hashable, Equatable, Sendable {
         amountSats: UInt64,
         expiryHeight: UInt32,
         kind: String,
+        userPubkey: String?,
+        htlcPolicy: HtlcPolicy?,
         state: VtxoState,
         exitDepth: UInt32,
         exitTxWeightWu: UInt64,
@@ -481,6 +928,8 @@ public struct Vtxo: Hashable, Equatable, Sendable {
         self.amountSats = amountSats
         self.expiryHeight = expiryHeight
         self.kind = kind
+        self.userPubkey = userPubkey
+        self.htlcPolicy = htlcPolicy
         self.state = state
         self.exitDepth = exitDepth
         self.exitTxWeightWu = exitTxWeightWu
@@ -497,6 +946,8 @@ public struct Vtxo: Hashable, Equatable, Sendable {
             amountSats: reader.readU64(),
             expiryHeight: reader.readU32(),
             kind: reader.readString(),
+            userPubkey: reader.readOptional { reader in reader.readString() },
+            htlcPolicy: reader.readOptional { reader in HtlcPolicy.decode(from: &reader) },
             state: VtxoState.decode(from: &reader),
             exitDepth: reader.readU32(),
             exitTxWeightWu: reader.readU64(),
@@ -513,6 +964,8 @@ public struct Vtxo: Hashable, Equatable, Sendable {
         writer.writeU64(self.amountSats)
         writer.writeU32(self.expiryHeight)
         writer.writeString(self.kind)
+        writer.writeOptional(self.userPubkey) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
+        writer.writeOptional(self.htlcPolicy) { writer, boltffiValue0 in boltffiValue0.encode(to: &writer) }
         self.state.encode(to: &writer)
         writer.writeU32(self.exitDepth)
         writer.writeU64(self.exitTxWeightWu)
@@ -521,21 +974,35 @@ public struct Vtxo: Hashable, Equatable, Sendable {
 }
 
 public struct LightningInvoice: Hashable, Equatable, Sendable {
+    /// Absolute expiry in Unix seconds.
+    public var expiresAt: Int64
     public var invoice: String
     public var paymentHash: String
     public var amountSats: UInt64
 
-    public init(invoice: String, paymentHash: String, amountSats: UInt64) {
+    public init(
+        expiresAt: Int64,
+        invoice: String,
+        paymentHash: String,
+        amountSats: UInt64
+    ) {
+        self.expiresAt = expiresAt
         self.invoice = invoice
         self.paymentHash = paymentHash
         self.amountSats = amountSats
     }
 
     @inlinable static func decode(from reader: inout WireReader) -> LightningInvoice {
-        LightningInvoice(invoice: reader.readString(), paymentHash: reader.readString(), amountSats: reader.readU64())
+        LightningInvoice(
+            expiresAt: reader.readI64(),
+            invoice: reader.readString(),
+            paymentHash: reader.readString(),
+            amountSats: reader.readU64()
+        )
     }
 
     @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeI64(self.expiresAt)
         writer.writeString(self.invoice)
         writer.writeString(self.paymentHash)
         writer.writeU64(self.amountSats)
@@ -1124,33 +1591,62 @@ public struct PendingBoard: Hashable, Equatable, Sendable {
     }
 }
 
-/// Destination for an externally funded board (e.g. a payjoin receive),
-/// Bark's `BoardFundingAddress`.
-///
-/// Persist it and pass it back unchanged to `board_psbt` once the funding
-/// PSBT is available, including on retries after the sender changes the
-/// transaction. Fund it immediately: the VTXO's lifetime started when it was
-/// made, and once it expires the server can sweep the funding output.
+/// One server cosign session. Both fields are hex encoded.
+public struct BoardCosignSession: Hashable, Equatable, Sendable {
+    public var ephemeralServerPubkey: String
+    public var serverPubNonce: String
+
+    public init(ephemeralServerPubkey: String, serverPubNonce: String) {
+        self.ephemeralServerPubkey = ephemeralServerPubkey
+        self.serverPubNonce = serverPubNonce
+    }
+
+    @inlinable static func decode(from reader: inout WireReader) -> BoardCosignSession {
+        BoardCosignSession(ephemeralServerPubkey: reader.readString(), serverPubNonce: reader.readString())
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        writer.writeString(self.ephemeralServerPubkey)
+        writer.writeString(self.serverPubNonce)
+    }
+}
+
+/// Pass the entire record to `board_psbt` promptly. A different funding
+/// transaction requires a fresh session. Never fund before `board_psbt` succeeds.
 public struct BoardFundingAddress: Hashable, Equatable, Sendable {
     public var address: String
     /// Hex public key of the wallet key the board commits to.
     public var userPubkey: String
     public var expiryHeight: UInt32
+    /// Absent only for legacy funding addresses.
+    public var session: BoardCosignSession?
 
-    public init(address: String, userPubkey: String, expiryHeight: UInt32) {
+    public init(
+        address: String,
+        userPubkey: String,
+        expiryHeight: UInt32,
+        session: BoardCosignSession? = nil
+    ) {
         self.address = address
         self.userPubkey = userPubkey
         self.expiryHeight = expiryHeight
+        self.session = session
     }
 
     @inlinable static func decode(from reader: inout WireReader) -> BoardFundingAddress {
-        BoardFundingAddress(address: reader.readString(), userPubkey: reader.readString(), expiryHeight: reader.readU32())
+        BoardFundingAddress(
+            address: reader.readString(),
+            userPubkey: reader.readString(),
+            expiryHeight: reader.readU32(),
+            session: reader.readOptional { reader in BoardCosignSession.decode(from: &reader) }
+        )
     }
 
     @inlinable func encode(to writer: inout WireWriter) {
         writer.writeString(self.address)
         writer.writeString(self.userPubkey)
         writer.writeU32(self.expiryHeight)
+        writer.writeOptional(self.session) { writer, boltffiValue0 in boltffiValue0.encode(to: &writer) }
     }
 }
 
@@ -1369,6 +1865,11 @@ public struct ArkInfo: Hashable, Equatable, Sendable {
     public var requiredBoardConfirmations: UInt32
     public var maxUserInvoiceCltvDelta: UInt16
     public var minBoardAmountSats: UInt64
+    public var maxBoardAmountSats: UInt64?
+    public var maxRoundAmountSats: UInt64?
+    public var maxRoundParticipationInputs: UInt64?
+    public var maxOffboardInputs: UInt64
+    public var tosLink: String?
     public var lnReceiveAntiDosRequired: Bool
     /// The server's fee schedule (board, offboard, refresh, lightning fees).
     public var feeSchedule: FeeSchedule
@@ -1391,6 +1892,11 @@ public struct ArkInfo: Hashable, Equatable, Sendable {
         requiredBoardConfirmations: UInt32,
         maxUserInvoiceCltvDelta: UInt16,
         minBoardAmountSats: UInt64,
+        maxBoardAmountSats: UInt64?,
+        maxRoundAmountSats: UInt64?,
+        maxRoundParticipationInputs: UInt64?,
+        maxOffboardInputs: UInt64,
+        tosLink: String?,
         lnReceiveAntiDosRequired: Bool,
         feeSchedule: FeeSchedule,
         maxVtxoExitDepth: UInt16
@@ -1409,6 +1915,11 @@ public struct ArkInfo: Hashable, Equatable, Sendable {
         self.requiredBoardConfirmations = requiredBoardConfirmations
         self.maxUserInvoiceCltvDelta = maxUserInvoiceCltvDelta
         self.minBoardAmountSats = minBoardAmountSats
+        self.maxBoardAmountSats = maxBoardAmountSats
+        self.maxRoundAmountSats = maxRoundAmountSats
+        self.maxRoundParticipationInputs = maxRoundParticipationInputs
+        self.maxOffboardInputs = maxOffboardInputs
+        self.tosLink = tosLink
         self.lnReceiveAntiDosRequired = lnReceiveAntiDosRequired
         self.feeSchedule = feeSchedule
         self.maxVtxoExitDepth = maxVtxoExitDepth
@@ -1430,6 +1941,11 @@ public struct ArkInfo: Hashable, Equatable, Sendable {
             requiredBoardConfirmations: reader.readU32(),
             maxUserInvoiceCltvDelta: reader.readU16(),
             minBoardAmountSats: reader.readU64(),
+            maxBoardAmountSats: reader.readOptional { reader in reader.readU64() },
+            maxRoundAmountSats: reader.readOptional { reader in reader.readU64() },
+            maxRoundParticipationInputs: reader.readOptional { reader in reader.readU64() },
+            maxOffboardInputs: reader.readU64(),
+            tosLink: reader.readOptional { reader in reader.readString() },
             lnReceiveAntiDosRequired: reader.readBool(),
             feeSchedule: FeeSchedule.decode(from: &reader),
             maxVtxoExitDepth: reader.readU16()
@@ -1451,6 +1967,11 @@ public struct ArkInfo: Hashable, Equatable, Sendable {
         writer.writeU32(self.requiredBoardConfirmations)
         writer.writeU16(self.maxUserInvoiceCltvDelta)
         writer.writeU64(self.minBoardAmountSats)
+        writer.writeOptional(self.maxBoardAmountSats) { writer, boltffiValue0 in writer.writeU64(boltffiValue0) }
+        writer.writeOptional(self.maxRoundAmountSats) { writer, boltffiValue0 in writer.writeU64(boltffiValue0) }
+        writer.writeOptional(self.maxRoundParticipationInputs) { writer, boltffiValue0 in writer.writeU64(boltffiValue0) }
+        writer.writeU64(self.maxOffboardInputs)
+        writer.writeOptional(self.tosLink) { writer, boltffiValue0 in writer.writeString(boltffiValue0) }
         writer.writeBool(self.lnReceiveAntiDosRequired)
         self.feeSchedule.encode(to: &writer)
         writer.writeU16(self.maxVtxoExitDepth)
@@ -2757,6 +3278,50 @@ public enum BarkErrorCode: Int32, Hashable, Sendable, CaseIterable {
     }
 }
 
+public enum HtlcSendPhase: Int32, Hashable, Sendable, CaseIterable {
+    case cosigning = 0
+    case registration = 1
+    case storing = 2
+    case awaitingSettlement = 3
+    case refunding = 4
+    case exiting = 5
+
+    @usableFromInline init(fromC c: Int32) {
+        self = HtlcSendPhase(rawValue: c)!
+    }
+
+    @usableFromInline var cValue: Int32 {
+        rawValue
+    }
+}
+
+public enum HtlcReceivePhase: Int32, Hashable, Sendable, CaseIterable {
+    case claiming = 0
+    case exiting = 1
+
+    @usableFromInline init(fromC c: Int32) {
+        self = HtlcReceivePhase(rawValue: c)!
+    }
+
+    @usableFromInline var cValue: Int32 {
+        rawValue
+    }
+}
+
+public enum ArkoorReceivePhase: Int32, Hashable, Sendable, CaseIterable {
+    case received = 0
+    case registering = 1
+    case settling = 2
+
+    @usableFromInline init(fromC c: Int32) {
+        self = ArkoorReceivePhase(rawValue: c)!
+    }
+
+    @usableFromInline var cValue: Int32 {
+        rawValue
+    }
+}
+
 public enum Network: Int32, Hashable, Sendable, CaseIterable {
     case bitcoin = 0
     case testnet = 1
@@ -2791,11 +3356,7 @@ public enum LogLevel: Int32, Hashable, Sendable, CaseIterable {
 
 /// Who holds the lock on a [`VtxoState::Locked`] VTXO.
 ///
-/// Mirrors `bark::vtxo::VtxoLockHolder`. Action-based subsystems lock with
-/// `Action`; pre-action subsystems (round, offboard, board, lightning
-/// receive) lock with `Movement`. As upstream converts subsystems to
-/// actions, new locks migrate from `Movement` to `Action` per-subsystem.
-///
+/// New locks belong to actions. Movement holders can still occur in old wallets.
 /// Serde tags match upstream's serialization: `"action"` / `"movement"`.
 public enum VtxoLockHolder: Hashable, Equatable, Sendable {
     /// A wallet action checkpoint. `id` is upstream's `WalletActionId`
@@ -3274,6 +3835,94 @@ public enum ExitCancelFailure: Hashable, Equatable, Sendable {
         case let .alreadyBroadcast(txid):
             writer.writeU32(2)
             writer.writeString(txid)
+        }
+    }
+}
+
+/// Controls early refresh. Disabled still allows scheduled delegated refreshes.
+public enum AutoRefreshStrategy: Int32, Hashable, Sendable, CaseIterable {
+    case delegated = 0
+    case selfSigned = 1
+    case disabled = 2
+
+    @usableFromInline init(fromC c: Int32) {
+        self = AutoRefreshStrategy(rawValue: c)!
+    }
+
+    @usableFromInline var cValue: Int32 {
+        rawValue
+    }
+}
+
+/// Result of joining an interactive refresh round.
+public enum RoundStatus: Hashable, Equatable, Sendable {
+    case confirmed(fundingTxid: String)
+    case unconfirmed(fundingTxid: String)
+    case pending
+    case failed(error: String)
+    case canceled
+
+    @inlinable static func decode(from reader: inout WireReader) -> RoundStatus {
+        let tag = reader.readU32()
+        switch tag {
+        case 0:
+            return .confirmed(fundingTxid: reader.readString())
+        case 1:
+            return .unconfirmed(fundingTxid: reader.readString())
+        case 2:
+            return .pending
+        case 3:
+            return .failed(error: reader.readString())
+        case 4:
+            return .canceled
+        default:
+            fatalError("Invalid RoundStatus tag: \(tag)")
+        }
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        switch self {
+        case let .confirmed(fundingTxid):
+            writer.writeU32(0)
+            writer.writeString(fundingTxid)
+        case let .unconfirmed(fundingTxid):
+            writer.writeU32(1)
+            writer.writeString(fundingTxid)
+        case .pending:
+            writer.writeU32(2)
+        case let .failed(error):
+            writer.writeU32(3)
+            writer.writeString(error)
+        case .canceled:
+            writer.writeU32(4)
+        }
+    }
+}
+
+public enum MaintenanceRefresh: Hashable, Equatable, Sendable {
+    case selfSigned(status: RoundStatus)
+    case delegated(roundStateId: UInt32)
+
+    @inlinable static func decode(from reader: inout WireReader) -> MaintenanceRefresh {
+        let tag = reader.readU32()
+        switch tag {
+        case 0:
+            return .selfSigned(status: RoundStatus.decode(from: &reader))
+        case 1:
+            return .delegated(roundStateId: reader.readU32())
+        default:
+            fatalError("Invalid MaintenanceRefresh tag: \(tag)")
+        }
+    }
+
+    @inlinable func encode(to writer: inout WireWriter) {
+        switch self {
+        case let .selfSigned(status):
+            writer.writeU32(0)
+            status.encode(to: &writer)
+        case let .delegated(roundStateId):
+            writer.writeU32(1)
+            writer.writeU32(roundStateId)
         }
     }
 }
@@ -4413,6 +5062,81 @@ public final class OnchainWallet {
     }
 }
 
+public final class RefreshManager {
+    private var __boltffiHandle: UInt64 = 0
+
+    @usableFromInline var handle: UInt64 {
+        get { withUnsafeMutablePointer(to: &__boltffiHandle) { UInt64(boltffi_atomic_u64_load($0)) } }
+        set { __boltffiHandle = UInt64(newValue) }
+    }
+
+    @usableFromInline init(handle: UInt64) {
+        self.handle = handle
+    }
+
+    @usableFromInline func __boltffiTakeHandle() -> UInt64 {
+        withUnsafeMutablePointer(to: &__boltffiHandle) { UInt64(boltffi_atomic_u64_exchange($0, 0)) }
+    }
+
+    deinit {
+        let handle = __boltffiTakeHandle()
+        if handle != 0 { boltffi_release_class_bark_bolt_ffi_ffi_refresh_refresh_manager(handle) }
+    }
+
+    /// Wait for a new report published by automatic, conditional or shutdown flushes.
+    public func nextReport() async throws -> RefreshReport? {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_report(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_report_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_report_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_report_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_report_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in RefreshReport.decode(from: &boltffiReader) } }
+        }
+    }
+
+    /// Wait for the generation to advance when the refresh inputs change.
+    public func nextChange() async throws -> UInt64? {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_change(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_change_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_change_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_change_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_next_change_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in boltffiReader.readU64() } }
+        }
+    }
+
+    /// Permanently stop both waits on this subscription. The manager keeps running.
+    public func stop() {
+        boltffi_method_class_bark_bolt_ffi_ffi_refresh_refresh_manager_stop(self.handle)
+    }
+}
+
 public final class Wallet {
     private var __boltffiHandle: UInt64 = 0
 
@@ -4586,26 +5310,6 @@ public final class Wallet {
             free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_free
         ) { boltffiFuture, boltffiStatus in
             let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_complete(boltffiFuture, boltffiStatus)
-            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
-                defer { boltffi_free_buf(boltffiError) }
-                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
-            }
-            let boltffiStatusCode = boltffiStatus!.pointee.code
-            guard boltffiStatusCode == 0 else {
-                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
-            }
-        }
-    }
-
-    public func maintenanceDelegated() async throws {
-        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_delegated(self.handle)
-        return try await boltffiAsyncCall(
-            futureHandle: boltffiFuture,
-            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_delegated_poll,
-            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_delegated_cancel,
-            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_delegated_free
-        ) { boltffiFuture, boltffiStatus in
-            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_delegated_complete(boltffiFuture, boltffiStatus)
             if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
                 defer { boltffi_free_buf(boltffiError) }
                 throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
@@ -4791,6 +5495,28 @@ public final class Wallet {
             }
             defer { boltffi_free_buf(boltffiResult) }
             return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in AddressWithIndex.decode(from: &boltffiReader) }
+        }
+    }
+
+    public func balanceSummary() async throws -> BalanceSummary {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_balance_summary(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_balance_summary_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_balance_summary_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_balance_summary_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: ___BalanceSummary = ___BalanceSummary()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_balance_summary_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            return BalanceSummary(fromC: boltffiResult)
         }
     }
 
@@ -5000,7 +5726,8 @@ public final class Wallet {
     /// Every VTXO must currently be held by `expected_holder` or nothing is
     /// unlocked; that is what stops cleanup freeing a VTXO a payment or
     /// in-flight round has since claimed. Leaving it unset bypasses the guard
-    /// entirely, so reserve that for recovery.
+    /// entirely, so reserve that for recovery. Two-user HTLCs always require
+    /// claim or refund and cannot be unlocked manually.
     public func unlockVtxos(vtxoIds: [String], expectedHolder: VtxoLockHolder?) async throws {
         let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
         let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
@@ -5332,6 +6059,34 @@ public final class Wallet {
         }
     }
 
+    /// Local history ID for the latest send attempt, including settled payments.
+    /// Returns None if the attempt has no recorded movement.
+    public func lightningSendMovementId(paymentHash: String) async throws -> UInt32? {
+        let boltffiPaymentHashBytes = boltffiEncode { boltffiPaymentHashWriter in boltffiPaymentHashWriter.writeString(paymentHash) }
+        let boltffiFuture = boltffiPaymentHashBytes.withUnsafeBufferPointer { boltffiPaymentHashBuffer in
+            return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_lightning_send_movement_id(self.handle, boltffiPaymentHashBuffer.baseAddress!, UInt(boltffiPaymentHashBuffer.count))
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_lightning_send_movement_id_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_lightning_send_movement_id_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_lightning_send_movement_id_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_lightning_send_movement_id_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in boltffiReader.readU32() } }
+        }
+    }
+
     /// Cheap "has this invoice ever been paid?", answered from the local fact
     /// table without consulting the server.
     public func isInvoicePaid(paymentHash: String) async throws -> Bool {
@@ -5430,19 +6185,29 @@ public final class Wallet {
         }
     }
 
-    public func bolt11Invoice(amountSats: UInt64, description: String?, token: String? = nil) async throws -> LightningInvoice {
+    public func bolt11Invoice(
+        amountSats: UInt64,
+        description: String?,
+        token: String? = nil,
+        expirySecs: UInt32? = nil
+    ) async throws -> LightningInvoice {
         let boltffiDescriptionBytes = boltffiEncode { boltffiDescriptionWriter in boltffiDescriptionWriter.writeOptional(description) { boltffiDescriptionWriter, boltffiValue0 in boltffiDescriptionWriter.writeString(boltffiValue0) } }
         let boltffiFuture = boltffiDescriptionBytes.withUnsafeBufferPointer { boltffiDescriptionBuffer in
             let boltffiTokenBytes = boltffiEncode { boltffiTokenWriter in boltffiTokenWriter.writeOptional(token) { boltffiTokenWriter, boltffiValue0 in boltffiTokenWriter.writeString(boltffiValue0) } }
             return boltffiTokenBytes.withUnsafeBufferPointer { boltffiTokenBuffer in
-                return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_bolt11_invoice(
-                    self.handle,
-                    amountSats,
-                    boltffiDescriptionBuffer.baseAddress!,
-                    UInt(boltffiDescriptionBuffer.count),
-                    boltffiTokenBuffer.baseAddress!,
-                    UInt(boltffiTokenBuffer.count)
-                )
+                let boltffiExpirySecsBytes = boltffiEncode { boltffiExpirySecsWriter in boltffiExpirySecsWriter.writeOptional(expirySecs) { writer, value in writer.writeU32(value) } }
+                return boltffiExpirySecsBytes.withUnsafeBufferPointer { boltffiExpirySecsBuffer in
+                    return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_bolt11_invoice(
+                        self.handle,
+                        amountSats,
+                        boltffiDescriptionBuffer.baseAddress!,
+                        UInt(boltffiDescriptionBuffer.count),
+                        boltffiTokenBuffer.baseAddress!,
+                        UInt(boltffiTokenBuffer.count),
+                        boltffiExpirySecsBuffer.baseAddress!,
+                        UInt(boltffiExpirySecsBuffer.count)
+                    )
+                }
             }
         }
         return try await boltffiAsyncCall(
@@ -5484,7 +6249,8 @@ public final class Wallet {
         amountSats: UInt64,
         claimDestination: String,
         description: String? = nil,
-        token: String? = nil
+        token: String? = nil,
+        expirySecs: UInt32? = nil
     ) async throws -> LightningInvoice {
         let boltffiClaimDestinationBytes = boltffiEncode { boltffiClaimDestinationWriter in boltffiClaimDestinationWriter.writeString(claimDestination) }
         let boltffiFuture = boltffiClaimDestinationBytes.withUnsafeBufferPointer { boltffiClaimDestinationBuffer in
@@ -5492,16 +6258,21 @@ public final class Wallet {
             return boltffiDescriptionBytes.withUnsafeBufferPointer { boltffiDescriptionBuffer in
                 let boltffiTokenBytes = boltffiEncode { boltffiTokenWriter in boltffiTokenWriter.writeOptional(token) { boltffiTokenWriter, boltffiValue0 in boltffiTokenWriter.writeString(boltffiValue0) } }
                 return boltffiTokenBytes.withUnsafeBufferPointer { boltffiTokenBuffer in
-                    return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_bolt11_invoice_for_address(
-                        self.handle,
-                        amountSats,
-                        boltffiClaimDestinationBuffer.baseAddress!,
-                        UInt(boltffiClaimDestinationBuffer.count),
-                        boltffiDescriptionBuffer.baseAddress!,
-                        UInt(boltffiDescriptionBuffer.count),
-                        boltffiTokenBuffer.baseAddress!,
-                        UInt(boltffiTokenBuffer.count)
-                    )
+                    let boltffiExpirySecsBytes = boltffiEncode { boltffiExpirySecsWriter in boltffiExpirySecsWriter.writeOptional(expirySecs) { writer, value in writer.writeU32(value) } }
+                    return boltffiExpirySecsBytes.withUnsafeBufferPointer { boltffiExpirySecsBuffer in
+                        return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_bolt11_invoice_for_address(
+                            self.handle,
+                            amountSats,
+                            boltffiClaimDestinationBuffer.baseAddress!,
+                            UInt(boltffiClaimDestinationBuffer.count),
+                            boltffiDescriptionBuffer.baseAddress!,
+                            UInt(boltffiDescriptionBuffer.count),
+                            boltffiTokenBuffer.baseAddress!,
+                            UInt(boltffiTokenBuffer.count),
+                            boltffiExpirySecsBuffer.baseAddress!,
+                            UInt(boltffiExpirySecsBuffer.count)
+                        )
+                    }
                 }
             }
         }
@@ -5723,6 +6494,252 @@ public final class Wallet {
             free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_attempt_lightning_receive_exit_free
         ) { boltffiFuture, boltffiStatus in
             let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_attempt_lightning_receive_exit_complete(boltffiFuture, boltffiStatus)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+        }
+    }
+
+    /// Return every full HTLC VTXO, hex encoded. Send the whole package to
+    /// the claimer out of band. expiryHeight is an absolute block height.
+    public func createHtlc(
+        amountSats: UInt64,
+        claimPubkey: String,
+        paymentHash: String,
+        expiryHeight: UInt32
+    ) async throws -> [String] {
+        let boltffiClaimPubkeyBytes = boltffiEncode { boltffiClaimPubkeyWriter in boltffiClaimPubkeyWriter.writeString(claimPubkey) }
+        let boltffiFuture = boltffiClaimPubkeyBytes.withUnsafeBufferPointer { boltffiClaimPubkeyBuffer in
+            let boltffiPaymentHashBytes = boltffiEncode { boltffiPaymentHashWriter in boltffiPaymentHashWriter.writeString(paymentHash) }
+            return boltffiPaymentHashBytes.withUnsafeBufferPointer { boltffiPaymentHashBuffer in
+                return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_create_htlc(
+                    self.handle,
+                    amountSats,
+                    boltffiClaimPubkeyBuffer.baseAddress!,
+                    UInt(boltffiClaimPubkeyBuffer.count),
+                    boltffiPaymentHashBuffer.baseAddress!,
+                    UInt(boltffiPaymentHashBuffer.count),
+                    expiryHeight
+                )
+            }
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_create_htlc_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_create_htlc_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_create_htlc_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_create_htlc_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in boltffiReader.readString() } }
+        }
+    }
+
+    /// The agreed amount checks the input package. Bark can skip already
+    /// refunded outputs. Check the returned amounts before crediting full payment.
+    /// Bark may persist the claim before returning an error. Check pending
+    /// claims and sync to resume.
+    /// Returned VTXOs describe the outputs without their local wallet state.
+    public func claimHtlc(encodedVtxos: [String], preimage: String, expectedAmountSats: UInt64) async throws -> [Vtxo] {
+        let boltffiEncodedVtxosBytes = boltffiEncode { boltffiEncodedVtxosWriter in boltffiEncodedVtxosWriter.writeArray(encodedVtxos) { boltffiEncodedVtxosWriter, boltffiValue0 in boltffiEncodedVtxosWriter.writeString(boltffiValue0) } }
+        let boltffiFuture = boltffiEncodedVtxosBytes.withUnsafeBufferPointer { boltffiEncodedVtxosBuffer in
+            let boltffiPreimageBytes = boltffiEncode { boltffiPreimageWriter in boltffiPreimageWriter.writeString(preimage) }
+            return boltffiPreimageBytes.withUnsafeBufferPointer { boltffiPreimageBuffer in
+                return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_claim_htlc(
+                    self.handle,
+                    boltffiEncodedVtxosBuffer.baseAddress!,
+                    UInt(boltffiEncodedVtxosBuffer.count),
+                    boltffiPreimageBuffer.baseAddress!,
+                    UInt(boltffiPreimageBuffer.count),
+                    expectedAmountSats
+                )
+            }
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_claim_htlc_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_claim_htlc_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_claim_htlc_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_claim_htlc_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in Vtxo.decode(from: &boltffiReader) } }
+        }
+    }
+
+    /// Includes known Lightning receive preimages. Keep the result private.
+    public func htlcPreimage(paymentHash: String) async throws -> String? {
+        let boltffiPaymentHashBytes = boltffiEncode { boltffiPaymentHashWriter in boltffiPaymentHashWriter.writeString(paymentHash) }
+        let boltffiFuture = boltffiPaymentHashBytes.withUnsafeBufferPointer { boltffiPaymentHashBuffer in
+            return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_preimage(self.handle, boltffiPaymentHashBuffer.baseAddress!, UInt(boltffiPaymentHashBuffer.count))
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_preimage_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_preimage_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_preimage_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_preimage_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in boltffiReader.readString() } }
+        }
+    }
+
+    public func htlcVtxos() async throws -> [Vtxo] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_vtxos(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_vtxos_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_vtxos_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_vtxos_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_htlc_vtxos_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in Vtxo.decode(from: &boltffiReader) } }
+        }
+    }
+
+    public func pendingHtlcSends() async throws -> [PendingHtlcSend] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_sends(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_sends_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_sends_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_sends_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_sends_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in PendingHtlcSend.decode(from: &boltffiReader) } }
+        }
+    }
+
+    public func pendingHtlcReceives() async throws -> [PendingHtlcReceive] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_receives(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_receives_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_receives_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_receives_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_htlc_receives_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in PendingHtlcReceive.decode(from: &boltffiReader) } }
+        }
+    }
+
+    /// Drive claims, learn settled preimages and refund expired contracts.
+    /// Individual actions may remain pending after a successful sync.
+    public func syncPendingHtlcs() async throws {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_htlcs(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_htlcs_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_htlcs_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_htlcs_free
+        ) { boltffiFuture, boltffiStatus in
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_htlcs_complete(boltffiFuture, boltffiStatus)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+        }
+    }
+
+    public func pendingArkoorReceives() async throws -> [PendingArkoorReceive] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_arkoor_receives(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_arkoor_receives_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_arkoor_receives_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_arkoor_receives_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_pending_arkoor_receives_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in PendingArkoorReceive.decode(from: &boltffiReader) } }
+        }
+    }
+
+    public func syncPendingArkoorReceives() async throws {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_arkoor_receives(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_arkoor_receives_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_arkoor_receives_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_arkoor_receives_free
+        ) { boltffiFuture, boltffiStatus in
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_arkoor_receives_complete(boltffiFuture, boltffiStatus)
             if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
                 defer { boltffi_free_buf(boltffiError) }
                 throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
@@ -6150,7 +7167,264 @@ public final class Wallet {
         }
     }
 
-    public func refreshVtxos(vtxoIds: [String]) async throws -> String? {
+    /// The requested inputs plus any additional VTXOs Bark would refresh.
+    public func interactiveRefreshSet(vtxoIds: [String]) async throws -> [String] {
+        let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
+        let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
+            return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_interactive_refresh_set(self.handle, boltffiVtxoIdsBuffer.baseAddress!, UInt(boltffiVtxoIdsBuffer.count))
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_interactive_refresh_set_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_interactive_refresh_set_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_interactive_refresh_set_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_interactive_refresh_set_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in boltffiReader.readString() } }
+        }
+    }
+
+    public func vtxosWithinParticipationLimits(vtxoIds: [String]) async throws -> [String] {
+        let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
+        let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
+            return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_vtxos_within_participation_limits(self.handle, boltffiVtxoIdsBuffer.baseAddress!, UInt(boltffiVtxoIdsBuffer.count))
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_vtxos_within_participation_limits_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_vtxos_within_participation_limits_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_vtxos_within_participation_limits_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_vtxos_within_participation_limits_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in boltffiReader.readString() } }
+        }
+    }
+
+    /// Register without waiting for the round. Drive it with the daemon or progressPendingRounds.
+    public func joinNextRoundRefresh(vtxoIds: [String]) async throws -> RoundState? {
+        let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
+        let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
+            return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_join_next_round_refresh(self.handle, boltffiVtxoIdsBuffer.baseAddress!, UInt(boltffiVtxoIdsBuffer.count))
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_join_next_round_refresh_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_join_next_round_refresh_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_join_next_round_refresh_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_join_next_round_refresh_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in RoundState.decode(from: &boltffiReader) } }
+        }
+    }
+
+    /// Return every participation covering the requested inputs. Omit the
+    /// height for the next round. Earlier scheduled heights take precedence.
+    public func requestDelegatedRefresh(vtxoIds: [String], scheduledHeight: UInt32? = nil) async throws -> [RoundState] {
+        let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
+        let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
+            let boltffiScheduledHeightBytes = boltffiEncode { boltffiScheduledHeightWriter in boltffiScheduledHeightWriter.writeOptional(scheduledHeight) { writer, value in writer.writeU32(value) } }
+            return boltffiScheduledHeightBytes.withUnsafeBufferPointer { boltffiScheduledHeightBuffer in
+                return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_request_delegated_refresh(
+                    self.handle,
+                    boltffiVtxoIdsBuffer.baseAddress!,
+                    UInt(boltffiVtxoIdsBuffer.count),
+                    boltffiScheduledHeightBuffer.baseAddress!,
+                    UInt(boltffiScheduledHeightBuffer.count)
+                )
+            }
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_request_delegated_refresh_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_request_delegated_refresh_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_request_delegated_refresh_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_request_delegated_refresh_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in RoundState.decode(from: &boltffiReader) } }
+        }
+    }
+
+    /// Subscribe to changes and reports without starting a worker.
+    public func refreshManager() -> RefreshManager {
+        return RefreshManager(handle: boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_manager(self.handle))
+    }
+
+    /// Current chain height for choosing an absolute HTLC or board expiry.
+    public func tipHeight() async throws -> UInt32 {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_tip_height(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_tip_height_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_tip_height_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_tip_height_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: UInt32 = UInt32()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_tip_height_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            return boltffiResult
+        }
+    }
+
+    public func vtxoRefreshScheduleFreeze() -> UInt32 {
+        return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_vtxo_refresh_schedule_freeze(self.handle)
+    }
+
+    public func refreshGeneration() -> UInt64 {
+        return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_generation(self.handle)
+    }
+
+    public func refreshFlushDue(tipHeight: UInt32) -> Bool {
+        return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_flush_due(self.handle, tipHeight)
+    }
+
+    public func latestRefreshReport() -> RefreshReport? {
+        let boltffiResult = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_latest_refresh_report(self.handle)
+        defer { boltffi_free_buf(boltffiResult) }
+        return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in RefreshReport.decode(from: &boltffiReader) } }
+    }
+
+    /// Force a flush. Bark returns this report directly without publishing it.
+    public func flushRefreshSchedule() async throws -> RefreshReport {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in RefreshReport.decode(from: &boltffiReader) }
+        }
+    }
+
+    public func flushRefreshScheduleIfDue() async throws -> RefreshReport? {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_if_due(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_if_due_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_if_due_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_if_due_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_flush_refresh_schedule_if_due_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in RefreshReport.decode(from: &boltffiReader) } }
+        }
+    }
+
+    /// Start Bark's standalone scheduler and tip watcher. Idempotent while
+    /// running. Only an automatic-sync daemon takes over scheduling.
+    public func runRefreshManager() async throws {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_run_refresh_manager(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_run_refresh_manager_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_run_refresh_manager_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_run_refresh_manager_free
+        ) { boltffiFuture, boltffiStatus in
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_run_refresh_manager_complete(boltffiFuture, boltffiStatus)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+        }
+    }
+
+    /// Drain the standalone worker and publish a final flush report. This
+    /// does not stop the full daemon or prevent future syncs from scheduling.
+    public func shutdownRefreshManager() async throws -> RefreshReport {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_shutdown_refresh_manager(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_shutdown_refresh_manager_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_shutdown_refresh_manager_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_shutdown_refresh_manager_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_shutdown_refresh_manager_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in RefreshReport.decode(from: &boltffiReader) }
+        }
+    }
+
+    public func refreshVtxos(vtxoIds: [String]) async throws -> RoundStatus? {
         let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
         let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
             return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_vtxos(self.handle, boltffiVtxoIdsBuffer.baseAddress!, UInt(boltffiVtxoIdsBuffer.count))
@@ -6172,11 +7446,11 @@ public final class Wallet {
                 throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
             }
             defer { boltffi_free_buf(boltffiResult) }
-            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in boltffiReader.readString() } }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in RoundStatus.decode(from: &boltffiReader) } }
         }
     }
 
-    public func maintenanceRefresh() async throws -> String? {
+    public func maintenanceRefresh() async throws -> MaintenanceRefresh? {
         let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_maintenance_refresh(self.handle)
         return try await boltffiAsyncCall(
             futureHandle: boltffiFuture,
@@ -6195,7 +7469,7 @@ public final class Wallet {
                 throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
             }
             defer { boltffi_free_buf(boltffiResult) }
-            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in boltffiReader.readString() } }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in MaintenanceRefresh.decode(from: &boltffiReader) } }
         }
     }
 
@@ -6225,10 +7499,8 @@ public final class Wallet {
         }
     }
 
-    /// Schedule a delegated refresh for `scheduled_height` instead of the next
-    /// round. The refresh fee is priced against the VTXO's remaining lifetime at
-    /// that height, and the server charges less the closer a VTXO is to expiry,
-    /// so scheduling further out never costs more than refreshing now.
+    /// Request a delegated refresh at this height. An earlier schedule is
+    /// preserved. Check the returned state for the effective height and inputs.
     public func refreshVtxosScheduled(vtxoIds: [String], scheduledHeight: UInt32) async throws -> RoundState? {
         let boltffiVtxoIdsBytes = boltffiEncode { boltffiVtxoIdsWriter in boltffiVtxoIdsWriter.writeArray(vtxoIds) { boltffiVtxoIdsWriter, boltffiValue0 in boltffiVtxoIdsWriter.writeString(boltffiValue0) } }
         let boltffiFuture = boltffiVtxoIdsBytes.withUnsafeBufferPointer { boltffiVtxoIdsBuffer in
@@ -6397,6 +7669,26 @@ public final class Wallet {
         }
     }
 
+    public func syncPendingRecovery() async throws {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_recovery(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_recovery_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_recovery_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_recovery_free
+        ) { boltffiFuture, boltffiStatus in
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_sync_pending_recovery_complete(boltffiFuture, boltffiStatus)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+        }
+    }
+
     public func properties() async throws -> WalletProperties {
         let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_properties(self.handle)
         return try await boltffiAsyncCall(
@@ -6551,7 +7843,8 @@ public final class Wallet {
         }
     }
 
-    /// Commit to Bark and explicitly broadcast the exact reviewed transaction.
+    /// Commit to Bark. Retrying unpublished funding syncs pending boards
+    /// while this board is still active and before the funding deadline.
     public func submitPreparedBoard(id: String) async throws -> BoardResult {
         let boltffiIdBytes = boltffiEncode { boltffiIdWriter in boltffiIdWriter.writeString(id) }
         let boltffiFuture = boltffiIdBytes.withUnsafeBufferPointer { boltffiIdBuffer in
@@ -6578,7 +7871,8 @@ public final class Wallet {
         }
     }
 
-    /// Releases an unsubmitted board; cannot undo a durable board or a broadcast.
+    /// Release unsubmitted or failed board inputs, or forget a recorded board.
+    /// This cannot cancel a pending board or undo a broadcast.
     public func discardPreparedBoard(id: String) async throws {
         let boltffiIdBytes = boltffiEncode { boltffiIdWriter in boltffiIdWriter.writeString(id) }
         let boltffiFuture = boltffiIdBytes.withUnsafeBufferPointer { boltffiIdBuffer in
@@ -6625,6 +7919,78 @@ public final class Wallet {
             }
             defer { boltffi_free_buf(boltffiResult) }
             return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in TransactionStatus.decode(from: &boltffiReader) }
+        }
+    }
+
+    /// Preview eligible inputs without starting an exit. Bark skips VTXOs
+    /// whose full records it cannot load. In that case startExitForEntireWallet
+    /// fails before starting any exits.
+    public func entireWalletExitVtxos() async throws -> [Vtxo] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_entire_wallet_exit_vtxos(self.handle)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_entire_wallet_exit_vtxos_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_entire_wallet_exit_vtxos_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_entire_wallet_exit_vtxos_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_entire_wallet_exit_vtxos_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in Vtxo.decode(from: &boltffiReader) } }
+        }
+    }
+
+    public func listLiveExits(includeHistory: Bool, includeTransactions: Bool) async throws -> [ExitTransactionStatus] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_live_exits(self.handle, includeHistory, includeTransactions)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_live_exits_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_live_exits_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_live_exits_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_live_exits_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in ExitTransactionStatus.decode(from: &boltffiReader) } }
+        }
+    }
+
+    public func listFinishedExits(includeHistory: Bool, includeTransactions: Bool) async throws -> [ExitTransactionStatus] {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_finished_exits(self.handle, includeHistory, includeTransactions)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_finished_exits_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_finished_exits_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_finished_exits_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_list_finished_exits_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readArray { boltffiReader in ExitTransactionStatus.decode(from: &boltffiReader) } }
         }
     }
 
@@ -6697,8 +8063,40 @@ public final class Wallet {
         }
     }
 
-    /// A fresh address to fund a board from elsewhere. Persist the result,
-    /// fund it immediately and pass it unchanged to `board_psbt`.
+    /// Board a fixed amount or all funds with a specific absolute expiry.
+    public func boardWithExpiry(amount: OnchainSendAmount, expiryHeight: UInt32) async throws -> PendingBoard {
+        let boltffiAmountBytes = boltffiEncode { boltffiAmountWriter in amount.encode(to: &boltffiAmountWriter) }
+        let boltffiFuture = boltffiAmountBytes.withUnsafeBufferPointer { boltffiAmountBuffer in
+            return boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_with_expiry(
+                self.handle,
+                boltffiAmountBuffer.baseAddress!,
+                UInt(boltffiAmountBuffer.count),
+                expiryHeight
+            )
+        }
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_with_expiry_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_with_expiry_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_with_expiry_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_with_expiry_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in PendingBoard.decode(from: &boltffiReader) }
+        }
+    }
+
+    /// Start a short-lived server session. Pass the entire record unchanged to
+    /// `board_psbt` promptly, before broadcasting the funding transaction.
     public func boardFundingAddress() async throws -> BoardFundingAddress {
         let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_funding_address(self.handle)
         return try await boltffiAsyncCall(
@@ -6722,6 +8120,55 @@ public final class Wallet {
         }
     }
 
+    public func boardFundingAddressWithExpiry(expiryHeight: UInt32) async throws -> BoardFundingAddress {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_funding_address_with_expiry(self.handle, expiryHeight)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_funding_address_with_expiry_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_funding_address_with_expiry_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_funding_address_with_expiry_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_board_funding_address_with_expiry_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in BoardFundingAddress.decode(from: &boltffiReader) }
+        }
+    }
+
+    /// Only for recovering an existing external board funded before cosign sessions.
+    public func legacyBoardFundingAddress(keypairIndex: UInt32, expiryHeight: UInt32) async throws -> BoardFundingAddress {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_legacy_board_funding_address(self.handle, keypairIndex, expiryHeight)
+        return try await boltffiAsyncCall(
+            futureHandle: boltffiFuture,
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_legacy_board_funding_address_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_legacy_board_funding_address_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_legacy_board_funding_address_free
+        ) { boltffiFuture, boltffiStatus in
+            var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_legacy_board_funding_address_complete(boltffiFuture, boltffiStatus, &boltffiResult)
+            if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+                defer { boltffi_free_buf(boltffiError) }
+                throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+            }
+            let boltffiStatusCode = boltffiStatus!.pointee.code
+            guard boltffiStatusCode == 0 else {
+                throw FfiError(message: "FFI failed in async completion with code \(boltffiStatusCode)")
+            }
+            defer { boltffi_free_buf(boltffiResult) }
+            return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in BoardFundingAddress.decode(from: &boltffiReader) }
+        }
+    }
+
+    /// The session signs one funding transaction. A changed transaction needs a
+    /// fresh address. Never broadcast before this succeeds or change its txid.
     public func boardPsbt(psbtBase64: String, funding: BoardFundingAddress) async throws -> PendingBoard {
         let boltffiPsbtBase64Bytes = boltffiEncode { boltffiPsbtBase64Writer in boltffiPsbtBase64Writer.writeString(psbtBase64) }
         let boltffiFuture = boltffiPsbtBase64Bytes.withUnsafeBufferPointer { boltffiPsbtBase64Buffer in
@@ -7424,15 +8871,16 @@ public final class Wallet {
         }
     }
 
-    public func refreshServer() async throws {
-        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_server(self.handle)
+    /// Establish and validate a replacement connection to the Ark server.
+    public func reconnectServer() async throws {
+        let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_reconnect_server(self.handle)
         return try await boltffiAsyncCall(
             futureHandle: boltffiFuture,
-            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_server_poll,
-            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_server_cancel,
-            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_server_free
+            poll: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_reconnect_server_poll,
+            cancel: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_reconnect_server_cancel,
+            free: boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_reconnect_server_free
         ) { boltffiFuture, boltffiStatus in
-            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_refresh_server_complete(boltffiFuture, boltffiStatus)
+            let boltffiError = boltffi_async_method_class_bark_bolt_ffi_ffi_wallet_wallet_reconnect_server_complete(boltffiFuture, boltffiStatus)
             if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
                 defer { boltffi_free_buf(boltffiError) }
                 throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
@@ -7880,9 +9328,9 @@ public final class Wallet {
     /// Estimate the onchain cost of unilaterally (emergency) exiting VTXOs.
     /// Mirrors bark-rest `GET /exits/fee`.
     ///
-    /// Pass an empty `vtxo_ids` to price exiting the whole wallet (every
-    /// spendable VTXO). `fee_rate_sat_per_vb` applies to both legs; omit it to
-    /// use the chain's fast rate for the broadcast leg and regular rate for
+    /// An empty `vtxo_ids` prices all eligible unspent VTXOs, including locked
+    /// ones. `fee_rate_sat_per_vb` applies to both legs. Omit it to use
+    /// the chain's fast rate for the broadcast leg and regular rate for
     /// the claim leg. `destination` only affects the claim transaction's weight.
     ///
     /// Pure weight arithmetic; `fee_margin` scales broadcast fees (default 1.2).
@@ -7983,8 +9431,8 @@ public final class Wallet {
     /// Start the background daemon. The onchain wallet used by the daemon is
     /// the one supplied to `open_with_onchain` (`openWithOnchain` in Swift/Kotlin).
     ///
-    /// The daemon processes the server mailbox itself, so this stops a running
-    /// mailbox processor first.
+    /// Automatic sync takes over the mailbox and refresh scheduler. Manual
+    /// sync leaves both standalone workers under caller control.
     public func runDaemon() async throws {
         let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_run_daemon(self.handle)
         return try await boltffiAsyncCall(
@@ -8026,9 +9474,8 @@ public final class Wallet {
         }
     }
 
-    /// Stop the background daemon and wait until its tasks have finished, so
-    /// nothing runs in the background afterwards (e.g. before deleting the
-    /// wallet's datadir). No-op when no daemon is running.
+    /// Wait for the background daemon's tasks to finish. Stop any standalone
+    /// workers separately before deleting the wallet's datadir.
     public func stopDaemonWait() async throws {
         let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_stop_daemon_wait(self.handle)
         return try await boltffiAsyncCall(
@@ -8050,7 +9497,7 @@ public final class Wallet {
     }
 
     /// Process the Ark server mailbox as messages arrive, for a wallet opened
-    /// with `run_daemon: false`.
+    /// with `run_daemon: false` or manual sync.
     ///
     /// Incoming arkoor payments are added to the wallet, and their receive
     /// movement reaches `notifications()`, without waiting for `sync()`. For
@@ -8063,7 +9510,7 @@ public final class Wallet {
     ///
     /// Safe to run next to `sync()`, maintenance and payment calls. Calling it
     /// again while it runs does nothing, and so does calling it while Bark's
-    /// daemon runs, because the daemon already processes the mailbox. Keep
+    /// automatic daemon already processes the mailbox. Keep
     /// calling `sync()` for everything else it does.
     public func startMailboxProcessor() async throws {
         let boltffiFuture = boltffi_method_class_bark_bolt_ffi_ffi_wallet_wallet_start_mailbox_processor(self.handle)
@@ -8529,6 +9976,35 @@ public func verifyMessage(message: String, signatureDerHex: String, publicKeyHex
     }
 }
 
+/// Read the wallet identity without creating the directory or migrating SQLite.
+/// Returns None for absent or uninitialized wallets. Unreadable databases fail.
+public func readDatadirInfo(datadir: String) throws -> DatadirInfo? {
+    let boltffiDatadirBytes = boltffiEncode { boltffiDatadirWriter in boltffiDatadirWriter.writeString(datadir) }
+    return try boltffiDatadirBytes.withUnsafeBufferPointer { boltffiDatadirBuffer in
+        var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+        let boltffiError = boltffi_function_bark_bolt_ffi_ffi_db_read_datadir_info(boltffiDatadirBuffer.baseAddress!, UInt(boltffiDatadirBuffer.count), &boltffiResult)
+        if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+            defer { boltffi_free_buf(boltffiError) }
+            throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+        }
+        defer { boltffi_free_buf(boltffiResult) }
+        return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readOptional { boltffiReader in DatadirInfo.decode(from: &boltffiReader) } }
+    }
+}
+
+public func walletExists(datadir: String) throws -> Bool {
+    let boltffiDatadirBytes = boltffiEncode { boltffiDatadirWriter in boltffiDatadirWriter.writeString(datadir) }
+    return try boltffiDatadirBytes.withUnsafeBufferPointer { boltffiDatadirBuffer in
+        var boltffiResult: Bool = Bool()
+        let boltffiError = boltffi_function_bark_bolt_ffi_ffi_db_wallet_exists(boltffiDatadirBuffer.baseAddress!, UInt(boltffiDatadirBuffer.count), &boltffiResult)
+        if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+            defer { boltffi_free_buf(boltffiError) }
+            throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+        }
+        return boltffiResult
+    }
+}
+
 /// Send bark's log records at or above `max_level` to `logger`.
 ///
 /// Calling this again replaces the current logger and level. The replaced
@@ -8640,6 +10116,22 @@ public func validateArkAddress(address: String) throws -> Bool {
     }
 }
 
+/// Inspect a signed BOLT11 invoice offline. Check the expiry and use the
+/// paying wallet's parse_payment_request to validate the network.
+public func decodeBolt11Invoice(invoice: String) throws -> Bolt11InvoiceDetails {
+    let boltffiInvoiceBytes = boltffiEncode { boltffiInvoiceWriter in boltffiInvoiceWriter.writeString(invoice) }
+    return try boltffiInvoiceBytes.withUnsafeBufferPointer { boltffiInvoiceBuffer in
+        var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+        let boltffiError = boltffi_function_bark_bolt_ffi_functions_decode_bolt11_invoice(boltffiInvoiceBuffer.baseAddress!, UInt(boltffiInvoiceBuffer.count), &boltffiResult)
+        if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+            defer { boltffi_free_buf(boltffiError) }
+            throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+        }
+        defer { boltffi_free_buf(boltffiResult) }
+        return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in Bolt11InvoiceDetails.decode(from: &boltffiReader) }
+    }
+}
+
 /// Extract a signed transaction from a PSBT
 ///
 /// Takes a base64-encoded PSBT and extracts the final signed transaction.
@@ -8696,6 +10188,20 @@ public func decodeVtxo(hexOrBase64: String) throws -> Vtxo {
     }
 }
 
+/// Inspect the genesis of a full VTXO locally, including after an HTLC spend.
+public func hasScriptArkoorGenesis(hexOrBase64: String) throws -> Bool {
+    let boltffiHexOrBase64Bytes = boltffiEncode { boltffiHexOrBase64Writer in boltffiHexOrBase64Writer.writeString(hexOrBase64) }
+    return try boltffiHexOrBase64Bytes.withUnsafeBufferPointer { boltffiHexOrBase64Buffer in
+        var boltffiResult: Bool = Bool()
+        let boltffiError = boltffi_function_bark_bolt_ffi_functions_has_script_arkoor_genesis(boltffiHexOrBase64Buffer.baseAddress!, UInt(boltffiHexOrBase64Buffer.count), &boltffiResult)
+        if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+            defer { boltffi_free_buf(boltffiError) }
+            throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+        }
+        return boltffiResult
+    }
+}
+
 /// Parse an Ark address locally. The user pubkey is absent for policies without one.
 public func parseArkAddress(address: String) throws -> ParsedArkAddress {
     let boltffiAddressBytes = boltffiEncode { boltffiAddressWriter in boltffiAddressWriter.writeString(address) }
@@ -8708,6 +10214,28 @@ public func parseArkAddress(address: String) throws -> ParsedArkAddress {
         }
         defer { boltffi_free_buf(boltffiResult) }
         return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in ParsedArkAddress.decode(from: &boltffiReader) }
+    }
+}
+
+/// A random HTLC preimage. Keep it secret until claiming.
+public func generatePreimage() -> String {
+    let boltffiResult = boltffi_function_bark_bolt_ffi_functions_generate_preimage()
+    defer { boltffi_free_buf(boltffiResult) }
+    return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readString() }
+}
+
+/// The payment hash to share with the payer, as 32 bytes in hex.
+public func paymentHashForPreimage(preimage: String) throws -> String {
+    let boltffiPreimageBytes = boltffiEncode { boltffiPreimageWriter in boltffiPreimageWriter.writeString(preimage) }
+    return try boltffiPreimageBytes.withUnsafeBufferPointer { boltffiPreimageBuffer in
+        var boltffiResult: FfiBuf_u8 = FfiBuf_u8()
+        let boltffiError = boltffi_function_bark_bolt_ffi_functions_payment_hash_for_preimage(boltffiPreimageBuffer.baseAddress!, UInt(boltffiPreimageBuffer.count), &boltffiResult)
+        if boltffiError.ptr != nil || Int(boltffiError.len) != 0 {
+            defer { boltffi_free_buf(boltffiError) }
+            throw boltffiDecodeOwnedBuf(boltffiError.ptr, Int(boltffiError.len)) { boltffiErrorReader in BarkError.decode(from: &boltffiErrorReader) }
+        }
+        defer { boltffi_free_buf(boltffiResult) }
+        return boltffiDecodeOwnedBuf(boltffiResult.ptr, Int(boltffiResult.len)) { boltffiReader in boltffiReader.readString() }
     }
 }
 
