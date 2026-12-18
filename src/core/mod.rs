@@ -22,11 +22,24 @@ pub(crate) fn ensure_psbt_finalized(
     for (index, (input, (prior, current))) in signed.inputs.iter().zip(funding).enumerate() {
         let sig = input.final_script_sig.as_ref();
         let witness = input.final_script_witness.as_ref();
+        let has_witness = witness.is_some_and(|w| !w.is_empty());
         let finalized = match prior.or(current).map(|out| &out.script_pubkey) {
             Ok(script) if script.is_p2wpkh() || script.is_p2wsh() || script.is_p2tr() => {
-                witness.is_some_and(|w| !w.is_empty())
+                has_witness
             }
-            Ok(script) if script.is_p2pkh() || script.is_p2pk() || script.is_p2sh() => {
+            Ok(script) if script.is_p2sh() => {
+                // Finalizers can clear PSBT_IN_REDEEM_SCRIPT. The last push
+                // must still reveal the redeem script committed by the UTXO.
+                let last = sig.and_then(|s| s.instructions().last());
+                if let Some(Ok(bitcoin::script::Instruction::PushBytes(bytes))) = last {
+                    let redeem = bitcoin::Script::from_bytes(bytes.as_bytes());
+                    redeem.to_p2sh() == *script
+                        && (has_witness || !(redeem.is_p2wpkh() || redeem.is_p2wsh()))
+                } else {
+                    false
+                }
+            }
+            Ok(script) if script.is_p2pkh() || script.is_p2pk() => {
                 sig.is_some_and(|s| !s.is_empty())
             }
             // Other scripts, including bare OP_TRUE and anchors, can require

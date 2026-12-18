@@ -521,6 +521,54 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_segwit_requires_a_final_witness_after_metadata_is_stripped() {
+        use bitcoin::script::{Builder, PushBytesBuf};
+
+        let mut tx = tx_paying(&[(spk(1), 900)]);
+        tx.input.push(bitcoin::TxIn::default());
+        let mut original = Psbt::from_unsigned_tx(tx).unwrap();
+        let legacy = Builder::new().push_int(1).into_script();
+        let p2wpkh = ScriptBuf::new_p2wpkh(&"11".repeat(20).parse().unwrap());
+        for (redeem, wrapped) in [
+            (legacy.clone(), false),
+            (p2wpkh, true),
+            (legacy.to_p2wsh(), true),
+        ] {
+            original.inputs[0].witness_utxo = Some(TxOut {
+                value: Amount::from_sat(1000),
+                script_pubkey: redeem.to_p2sh(),
+            });
+            original.inputs[0].redeem_script = Some(redeem.clone());
+            let mut signed = original.clone();
+            signed.inputs[0].redeem_script = None;
+            let push = PushBytesBuf::try_from(redeem.into_bytes()).unwrap();
+            signed.inputs[0].final_script_sig = Some(Builder::new().push_slice(push).into_script());
+            let check = |p: &Psbt, valid| {
+                let encoded = p.to_string();
+                let callback = validate_signed_psbt(&original, &encoded).is_ok();
+                let extraction = crate::extract_tx_from_psbt(encoded).is_ok();
+                assert_eq!((callback, extraction), (valid, valid));
+            };
+            check(&signed, !wrapped);
+            if wrapped {
+                signed.inputs[0].final_script_witness = Some(bitcoin::Witness::new());
+                check(&signed, false);
+                let mut stripped = signed.clone();
+                stripped.inputs[0].witness_utxo = None;
+                assert!(validate_signed_psbt(&original, &stripped.to_string()).is_err());
+                signed.inputs[0].final_script_witness =
+                    Some(bitcoin::Witness::from_slice(&[[0x51]]));
+                check(&signed, true);
+                // Substituting a legacy script cannot bypass the witness check.
+                signed.inputs[0].final_script_witness = None;
+                signed.inputs[0].final_script_sig =
+                    Some(Builder::new().push_slice([0x51]).into_script());
+                check(&signed, false);
+            }
+        }
+    }
+
+    #[test]
     fn signing_preserves_the_requested_transaction() {
         let original = Psbt::from_unsigned_tx(tx_paying(&[(spk(1), 1000)])).unwrap();
         validate_signed_psbt(&original, &original.to_string()).unwrap();

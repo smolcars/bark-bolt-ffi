@@ -250,12 +250,23 @@ different claims. Record them separately; do not mark one from evidence of anoth
   release commit, publish the nine assets for v0.14.0 and verify public
   checksums and a clean SwiftPM consumer. Preserve prior release artifacts.
 
+**Wrapped SegWit follow-up**
+
+- In `src/core/mod.rs`, inspect the redeem script carried by a P2SH
+  scriptSig. Require a nonempty witness for wrapped P2WPKH and P2WSH even
+  when the signer removed the redeem script metadata. Retain legacy P2SH
+  support and leave signature verification to the chain.
+- In `src/ffi/custom_onchain_wallet.rs`, demonstrate the missing witness at
+  extraction and callback validation. Cover absent and empty witnesses,
+  stripped metadata, complete inputs and a legacy redeem script. Repeat
+  Rust checks, regenerated host builds and the PSBT contracts.
+
 **Implementation and local results**
 
 The SDK now uses Bark 0.9.3. The [migration guide](migration.md#bark-093-v0140)
 lists the breaking calls, new APIs, refresh defaults and safe board workflow.
 The [validation record](validation/bark-093-2026-12-18.md) includes commands,
-transaction IDs and remaining limits. All 142 Rust tests with RegTest enabled,
+transaction IDs and remaining limits. All 143 Rust tests with RegTest enabled,
 20 Swift contracts and 19 JVM contracts passed. Both arm64 example apps built.
 All 19 tests also passed with the packaged JAR. The upgrade retained the
 fingerprint, transaction ID, single movement and 99,670 spendable sats.
@@ -268,10 +279,14 @@ The separate board recovery rerun reproduced and fixed funding after tip
 rollback, rejection of a retained wallet's own reservation and stranded
 inputs after a competing spend. The original pending transaction recovered
 after reopen and unrelated overlaps were still rejected.
-The final rerun covered empty PSBT fields, HTLC errors naming both inputs,
+The review reruns covered empty PSBT fields, HTLC errors naming both inputs,
 exit filtering after cancellation or restart and the expected output IDs
 on a successful board. Both languages verified signed invoice expiry.
 The generated Android and JVM POMs specify 0.14.0.
+Both PSBT entry points previously accepted a wrapped witness program
+without its witness. They now check the redeem script and require the
+witness. Swift and JVM consumers extracted the same transaction as Bitcoin
+Core and rejected both unfinished variants.
 The Android example connected and synced. The iOS example launched, but
 the simulator rejected touch input. Hosted CI, optimized release builds and
 publication are separate checks.

@@ -40,9 +40,10 @@ Unix seconds. Check expiry before paying. Use the paying wallet's
 `parsePaymentRequest` for network validation.
 
 `extractTxFromPsbt` and custom wallet signing callbacks require a final
-scriptSig or witness on every input. For standard outputs such as P2WPKH
-and P2TR, supply a nonempty final witness. The SDK checks finalization
-without verifying signatures.
+scriptSig or witness on every input. P2WPKH, P2WSH and P2TR require a
+nonempty final witness. For P2SH, the final scriptSig must supply the
+matching redeem script. If it wraps P2WPKH or P2WSH, include the final
+witness too. The SDK checks finalization without verifying signatures.
 
 ### Wallet inspection and recovery
 
