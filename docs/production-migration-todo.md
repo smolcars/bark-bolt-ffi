@@ -299,7 +299,10 @@ the local simulator rejected touch input.
 - [x] Stage the SwiftPM package and SDK artifacts from main CI. Both
   Actions archive digests, five Apple slices, three Android ABIs, Linux JVM
   library and Maven coordinates passed verification.
-- [ ] Publish v0.14.0 and verify the public downloads and clean consumers.
+- [x] Publish [v0.14.0](https://github.com/smolcars/bark-bolt-ffi/releases/tag/v0.14.0)
+  at `09f017e`. All nine public downloads matched. A fresh SwiftPM consumer
+  passed all 20 contracts with RegTest enabled, and a clean Gradle project
+  resolved both packages using the downloaded POMs.
 
 ### 35 — RoundState input VTXO IDs (v0.13.0)
 
