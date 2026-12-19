@@ -31,7 +31,8 @@ jobs:
           pid_apt=$!
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy &
           pid_rust=$!
-          wait "$pid_apt" "$pid_rust"
+          wait "$pid_apt"
+          wait "$pid_rust"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -84,7 +85,9 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo chmod 666 /dev/kvm 2>/dev/null || true
-          wait "$pid_apt" "$pid_rust" "$pid_sdk"
+          wait "$pid_apt"
+          wait "$pid_rust"
+          wait "$pid_sdk"
           {
             echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358"
             echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/28.2.13676358"
@@ -156,7 +159,8 @@ jobs:
             rustup target add "${targets[@]}"
           ) &
           pid_rust=$!
-          wait "$pid_brew" "$pid_rust"
+          wait "$pid_brew"
+          wait "$pid_rust"
           mkdir -p \
             target/boltffi-metadata \
             target-slices/aarch64-apple-ios \

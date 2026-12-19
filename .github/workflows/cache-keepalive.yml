@@ -7,36 +7,71 @@ on:
 permissions:
   contents: read
 jobs:
-  touch-caches:
+  linux-caches:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
-      - name: Prepare extraction paths for cross-OS cache touch
-        run: |
-          sudo mkdir -p /Users/runner
-          sudo chown "$(id -u):$(id -g)" /Users/runner
+      - name: Export Cargo home path
+        run: echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cargo
+          path: |
+            ${{ env.CARGO_HOME }}/bin
+            ${{ env.CARGO_HOME }}/.crates.toml
+            ${{ env.CARGO_HOME }}/.crates2.json
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.CARGO_HOME }}/git
+            ${{ github.workspace }}/target
           key: v1-keepalive-rust-never-match
           restore-keys: |
             v1-rust-rust-Linux-x64-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cargo
+          path: |
+            ${{ env.CARGO_HOME }}/bin
+            ${{ env.CARGO_HOME }}/.crates.toml
+            ${{ env.CARGO_HOME }}/.crates2.json
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.CARGO_HOME }}/git
+            ${{ github.workspace }}/target/boltffi-metadata
+            ${{ github.workspace }}/target-slices/aarch64-linux-android
+            ${{ github.workspace }}/target-slices/x86_64-linux-android
+            ${{ github.workspace }}/target-slices/armv7-linux-androideabi
+            ${{ github.workspace }}/target-slices/linux-x86_64
+            ${{ github.workspace }}/target-slices/tests
           key: v1-keepalive-android-never-match
           restore-keys: |
             v1-rust-android-Linux-x64-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
         with:
-          path: /Users/runner
-          key: v1-keepalive-apple-never-match
-          restore-keys: |
-            v1-rust-apple-Darwin-arm64-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.gradle/caches
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/build-cache
           key: v1-keepalive-gradle-never-match
           restore-keys: |
             v1-gradle-Linux-
+
+  apple-cache:
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 5
+    steps:
+      - name: Export Cargo home path
+        run: echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.CARGO_HOME }}/bin
+            ${{ env.CARGO_HOME }}/.crates.toml
+            ${{ env.CARGO_HOME }}/.crates2.json
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.CARGO_HOME }}/git
+            ${{ github.workspace }}/target/boltffi-metadata
+            ${{ github.workspace }}/target-slices/aarch64-apple-ios
+            ${{ github.workspace }}/target-slices/aarch64-apple-ios-sim
+            ${{ github.workspace }}/target-slices/aarch64-apple-darwin
+            ${{ github.workspace }}/target-slices/x86_64-apple-ios
+            ${{ github.workspace }}/target-slices/x86_64-apple-darwin
+          key: v1-keepalive-apple-never-match
+          restore-keys: |
+            v1-rust-apple-Darwin-arm64-

@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -434,7 +435,30 @@ def start_regtest_stacks(stacks):
     return stacks
 
 
-def boot_android_emulator():
+def terminate_emulator(emu_proc, adb, emu_log=None):
+    try:
+        if emu_proc is not None and emu_proc.poll() is None:
+            subprocess.run(
+                [adb, '-s', 'emulator-5554', 'emu', 'kill'],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+            try:
+                emu_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                emu_proc.kill()
+                emu_proc.wait(timeout=5)
+    finally:
+        if emu_log is not None:
+            try:
+                emu_log.close()
+            except OSError:
+                pass
+
+
+def boot_android_emulator(cancel_event=None):
     t0 = time.monotonic()
     android_home = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or '/usr/local/lib/android/sdk')
     sdkmanager = shutil.which('sdkmanager') or str(android_home / 'cmdline-tools/latest/bin/sdkmanager')
@@ -442,12 +466,17 @@ def boot_android_emulator():
     adb = shutil.which('adb') or str(android_home / 'platform-tools/adb')
     emulator_bin = android_home / 'emulator/emulator'
 
+    if cancel_event and cancel_event.is_set():
+        return None, adb, None
+
     run_checked(
         [sdkmanager, '--install', 'emulator', 'system-images;android-35;default;x86_64', '--channel=0'],
         capture=True,
         stdin_text='y\n' * 32,
     )
     log(f'  emulator & API 35 x86_64 image installed in {time.monotonic() - t0:.1f}s')
+    if cancel_event and cancel_event.is_set():
+        return None, adb, None
 
     proc = subprocess.run(
         [avdmanager, 'create', 'avd', '--force', '-n', 'ci_pixel_7',
@@ -460,6 +489,8 @@ def boot_android_emulator():
     )
     if proc.returncode != 0:
         raise RuntimeError(f'avdmanager failed: {proc.stderr}\n{proc.stdout}')
+    if cancel_event and cancel_event.is_set():
+        return None, adb, None
 
     # Start adb daemon with DEVNULL stdio so it never inherits capture pipes from later commands.
     subprocess.run(
@@ -489,45 +520,56 @@ def boot_android_emulator():
         stderr=subprocess.STDOUT,
     )
 
-    deadline = time.monotonic() + 240
-    while time.monotonic() < deadline:
-        if emu_proc.poll() is not None:
-            emu_log.close()
-            raise RuntimeError(f'Android emulator exited early ({emu_proc.returncode}):\n' + (ROOT / 'emulator.log').read_text()[-2000:])
-        try:
-            boot = subprocess.run(
-                [adb, '-s', 'emulator-5554', 'shell', 'getprop', 'sys.boot_completed'],
-                text=True,
-                capture_output=True,
-                timeout=10,
-            )
-            if boot.returncode == 0 and boot.stdout.strip() == '1':
-                pm = subprocess.run(
-                    [adb, '-s', 'emulator-5554', 'shell', 'pm', 'path', 'android'],
+    handed_off = False
+    try:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            if cancel_event and cancel_event.is_set():
+                return None, adb, None
+            if emu_proc.poll() is not None:
+                emu_log.flush()
+                tail = (ROOT / 'emulator.log').read_text()[-2000:] if (ROOT / 'emulator.log').exists() else ''
+                raise RuntimeError(f'Android emulator exited early ({emu_proc.returncode}):\n{tail}')
+            try:
+                boot = subprocess.run(
+                    [adb, '-s', 'emulator-5554', 'shell', 'getprop', 'sys.boot_completed'],
                     text=True,
                     capture_output=True,
                     timeout=10,
                 )
-                if pm.returncode == 0 and 'package:' in pm.stdout:
-                    break
-        except subprocess.TimeoutExpired:
-            pass
-        time.sleep(1)
-    else:
-        emu_log.close()
-        tail = (ROOT / 'emulator.log').read_text()[-2000:] if (ROOT / 'emulator.log').exists() else ''
-        raise RuntimeError(f'Android emulator did not finish booting within 240s:\n{tail}')
+                if boot.returncode == 0 and boot.stdout.strip() == '1':
+                    pm = subprocess.run(
+                        [adb, '-s', 'emulator-5554', 'shell', 'pm', 'path', 'android'],
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    if pm.returncode == 0 and 'package:' in pm.stdout:
+                        break
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(1)
+        else:
+            emu_log.flush()
+            tail = (ROOT / 'emulator.log').read_text()[-2000:] if (ROOT / 'emulator.log').exists() else ''
+            raise RuntimeError(f'Android emulator did not finish booting within 240s:\n{tail}')
 
-    for cmd in [
-        [adb, '-s', 'emulator-5554', 'shell', 'input', 'keyevent', '82'],
-        [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'window_animation_scale', '0.0'],
-        [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'transition_animation_scale', '0.0'],
-        [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'animator_duration_scale', '0.0'],
-    ]:
-        run_checked(cmd, capture=True, timeout=30)
+        for cmd in [
+            [adb, '-s', 'emulator-5554', 'shell', 'input', 'keyevent', '82'],
+            [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'window_animation_scale', '0.0'],
+            [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'transition_animation_scale', '0.0'],
+            [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'animator_duration_scale', '0.0'],
+        ]:
+            if cancel_event and cancel_event.is_set():
+                return None, adb, None
+            run_checked(cmd, capture=True, timeout=30)
 
-    log(f'Android emulator booted & ready in {time.monotonic() - t0:.1f}s')
-    return emu_proc, adb
+        log(f'Android emulator booted & ready in {time.monotonic() - t0:.1f}s')
+        handed_off = True
+        return emu_proc, adb, emu_log
+    finally:
+        if not handed_off:
+            terminate_emulator(emu_proc, adb, emu_log)
 
 
 def run_jvm_live_pass(main_entry, stack, label):
@@ -605,7 +647,9 @@ def build_and_test_android(pr_build=False, run_live=True):
     run_prefix = os.environ.get('COMPOSE_PROJECT_NAME', f'bark-ci-{os.getpid()}')
     stacks = regtest_stack_specs(run_prefix, 6) if run_live else []
     emu_proc = None
+    emu_log = None
     adb = 'adb'
+    cancel_event = threading.Event()
 
     with tempfile.TemporaryDirectory(prefix='bark-android-overlays-') as tmpdir:
         tmp = Path(tmpdir)
@@ -615,7 +659,7 @@ def build_and_test_android(pr_build=False, run_live=True):
         if run_live:
             # Start 6 isolated stacks (1 Android app + 3 Rust lanes + 2 JVM lanes) & emulator immediately.
             regtest_future = bg_pool.submit(start_regtest_stacks, stacks)
-            emu_future = bg_pool.submit(boot_android_emulator)
+            emu_future = bg_pool.submit(boot_android_emulator, cancel_event)
 
         try:
             prefetch_cargo_deps({'RUSTUP_TOOLCHAIN': RUSTUP_TOOLCHAIN, 'CARGO_CACHE_AUTO_CLEAN_FREQUENCY': 'never'})
@@ -740,7 +784,7 @@ def build_and_test_android(pr_build=False, run_live=True):
 
             t_wait = time.monotonic()
             stacks = regtest_future.result()
-            emu_proc, adb = emu_future.result()
+            emu_proc, adb, emu_log = emu_future.result()
             log(f'Background RegTest + Emulator ready (extra wait: {time.monotonic() - t_wait:.1f}s)')
 
             t_live = time.monotonic()
@@ -810,16 +854,19 @@ def build_and_test_android(pr_build=False, run_live=True):
 
             log(f'All 6 parallel live RegTest lanes passed in {time.monotonic() - t_live:.1f}s')
         finally:
+            cancel_event.set()
             if stacks:
                 collect_regtest_logs(stacks)
-            if emu_proc is None and emu_future and emu_future.done() and not emu_future.exception():
-                emu_proc, adb = emu_future.result()
             if emu_proc is not None:
-                subprocess.run([adb, '-s', 'emulator-5554', 'emu', 'kill'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                try:
-                    emu_proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    emu_proc.kill()
+                terminate_emulator(emu_proc, adb, emu_log)
+            elif emu_future is not None:
+                def _cleanup_late(fut):
+                    if fut.cancelled() or fut.exception() is not None:
+                        return
+                    late_proc, late_adb, late_log = fut.result()
+                    terminate_emulator(late_proc, late_adb, late_log)
+
+                emu_future.add_done_callback(_cleanup_late)
             if run_live:
                 subprocess.run([adb, 'kill-server'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             bg_pool.shutdown(wait=False, cancel_futures=True)

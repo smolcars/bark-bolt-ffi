@@ -288,6 +288,64 @@ class ParallelCiTests(unittest.TestCase):
         called_cmds = [call.args[0] for call in mock_run.call_args_list]
         self.assertFalse(any('setup-everything' in cmd for cmd in called_cmds))
 
+    def test_boot_android_emulator_terminates_process_on_cancel_and_timeout(self):
+        import threading
+
+        class FakeProc:
+            def __init__(self):
+                self.killed = False
+                self.waited = False
+
+            def poll(self):
+                return None if not self.killed else 0
+
+            def wait(self, timeout=None):
+                self.waited = True
+                if not self.killed:
+                    raise subprocess.TimeoutExpired('emulator', timeout)
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_proc = FakeProc()
+            cancel = threading.Event()
+
+            def fake_subproc_run(args, **kwargs):
+                if 'getprop' in args:
+                    cancel.set()
+                    return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+                return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+            with patch.object(parallel_ci, 'ROOT', root), \
+                 patch.object(parallel_ci, 'run_checked'), \
+                 patch.object(parallel_ci.subprocess, 'run', side_effect=fake_subproc_run), \
+                 patch.object(parallel_ci.subprocess, 'Popen', return_value=fake_proc), \
+                 patch.object(parallel_ci.time, 'sleep'):
+                proc, _, log_file = parallel_ci.boot_android_emulator(cancel_event=cancel)
+            self.assertIsNone(proc)
+            self.assertIsNone(log_file)
+            self.assertTrue(fake_proc.killed)
+
+            fake_proc_timeout = FakeProc()
+            clock = [0.0]
+
+            def advancing_monotonic():
+                clock[0] += 100.0
+                return clock[0]
+
+            with patch.object(parallel_ci, 'ROOT', root), \
+                 patch.object(parallel_ci, 'run_checked'), \
+                 patch.object(parallel_ci.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='', stderr='')), \
+                 patch.object(parallel_ci.subprocess, 'Popen', return_value=fake_proc_timeout), \
+                 patch.object(parallel_ci.time, 'monotonic', side_effect=advancing_monotonic), \
+                 patch.object(parallel_ci.time, 'sleep'):
+                with self.assertRaisesRegex(RuntimeError, 'did not finish booting'):
+                    parallel_ci.boot_android_emulator()
+            self.assertTrue(fake_proc_timeout.killed)
+
 
 if __name__ == '__main__':
     unittest.main()
