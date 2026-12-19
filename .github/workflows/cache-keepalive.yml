@@ -13,7 +13,8 @@ jobs:
     steps:
       - name: Export Cargo home path
         run: echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.CARGO_HOME }}/bin
@@ -25,7 +26,8 @@ jobs:
           key: v1-keepalive-rust-never-match
           restore-keys: |
             v1-rust-rust-Linux-x64-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: android-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.CARGO_HOME }}/bin
@@ -42,7 +44,8 @@ jobs:
           key: v1-keepalive-android-never-match
           restore-keys: |
             v1-rust-android-Linux-x64-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
@@ -51,6 +54,21 @@ jobs:
           key: v1-keepalive-gradle-never-match
           restore-keys: |
             v1-gradle-Linux-
+      - name: Report Linux cache keepalive status
+        env:
+          RUST_KEY: ${{ steps.rust-cache.outputs.cache-matched-key }}
+          ANDROID_KEY: ${{ steps.android-cache.outputs.cache-matched-key }}
+          GRADLE_KEY: ${{ steps.gradle-cache.outputs.cache-matched-key }}
+        run: |
+          for entry in "rust:$RUST_KEY" "android:$ANDROID_KEY" "gradle:$GRADLE_KEY"; do
+            name="${entry%%:*}"
+            key="${entry#*:}"
+            if [[ -n "$key" ]]; then
+              echo "Refreshed $name cache: $key"
+            else
+              echo "::warning::No matching $name cache entry found to refresh"
+            fi
+          done
 
   apple-cache:
     runs-on: blacksmith-6vcpu-macos-15
@@ -58,7 +76,8 @@ jobs:
     steps:
       - name: Export Cargo home path
         run: echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: apple-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.CARGO_HOME }}/bin
@@ -75,3 +94,12 @@ jobs:
           key: v1-keepalive-apple-never-match
           restore-keys: |
             v1-rust-apple-Darwin-arm64-
+      - name: Report Apple cache keepalive status
+        env:
+          APPLE_KEY: ${{ steps.apple-cache.outputs.cache-matched-key }}
+        run: |
+          if [[ -n "$APPLE_KEY" ]]; then
+            echo "Refreshed apple cache: $APPLE_KEY"
+          else
+            echo "::warning::No matching apple cache entry found to refresh"
+          fi

@@ -66,9 +66,10 @@ Local Apple M4 measurements of `bark-bolt-ffi`:
     all slice workspaces), parallelize tool setup (`brew` || `rustup` + BoltFFI),
     pre-boot the iOS Simulator during Rust compilation, and run `swift test` +
     `swift-artifact.py --check-build` concurrently with `xcodebuild test`.
-- `.github/workflows/cache-keepalive.yml`: 5-day scheduled + `workflow_dispatch` job
-  on `blacksmith-2vcpu-ubuntu-2404` (~$0.004/run) to touch `main`'s `v1-rust-*` and
-  `v1-gradle-*` caches before Blacksmith's 7-day idle eviction.
+- `.github/workflows/cache-keepalive.yml`: 5-day scheduled + `workflow_dispatch` workflow
+  with `linux-caches` (`blacksmith-2vcpu-ubuntu-2404`, ~$0.004/run) and `apple-cache`
+  (`blacksmith-6vcpu-macos-15`, ~$0.08/run) restoring `main`'s exact `v1-rust-*` and
+  `v1-gradle-*` cache path lists/OS contexts before Blacksmith's 7-day idle eviction.
 - `tests/python/test_tooling.py`: unit tests for `scripts/ci-build-parallel.py` and
   `scripts/app-regtest.py --skip-setup`.
 - `README.md`, `docs/production-migration-todo.md`: update CI description and record
@@ -107,7 +108,7 @@ Local Apple M4 measurements of `bark-bolt-ffi`:
 
 ### Local checks (Apple M4 10-core)
 - `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`: passed.
-- `python3 scripts/swift-artifact.py`, `python3 -m unittest discover -s tests/python -v` (19/19), `shellcheck`, `bash tests/shell/ark-dev.sh`, `ruby -ryaml` workflow parse, `git diff --check`: passed.
+- `python3 scripts/swift-artifact.py`, `python3 -m unittest discover -s tests/python -v` (23/23), `shellcheck`, `bash tests/shell/ark-dev.sh`, `ruby -ryaml` workflow parse, `git diff --check`: passed.
 - `BARK_PR_BUILD=1 python3 scripts/ci-build-parallel.py apple` (warm lock-free 3-slice build): **76.9s** total (prefetch 0.2s; Swift bindgen 3.0s; `aarch64-apple-darwin` 71.4s, `aarch64-apple-ios` 72.2s, `aarch64-apple-ios-sim` 72.2s concurrently; XCFramework + SwiftPM pack 4.4s).
 - `python3 scripts/swift-artifact.py --check-build`: passed all 3 PR Apple slices.
 - `swift test --package-path tests/swift`: passed (12 offline contract tests passed, 8 RegTest-gated tests skipped, 0 failures).

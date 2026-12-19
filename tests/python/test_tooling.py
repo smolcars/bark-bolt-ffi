@@ -89,7 +89,7 @@ class ReleaseTests(unittest.TestCase):
                           'source = "git+https://example.invalid/bark?rev=' + 'ab' * 20 + '#' + 'ab' * 20 + '"\n',
             'rust-toolchain.toml': '[toolchain]\nchannel="1.99.1"\n',
             'boltffi.toml': '', '.cargo/config.toml': '', 'sdk/swift-support/Concurrency.swift': '',
-            'scripts/build-sdk.sh': '', 'sdk/swift/Sources/fixture.swift': '// SDK\n',
+            'scripts/build-sdk.sh': '', 'scripts/ci-build-parallel.py': '', 'sdk/swift/Sources/fixture.swift': '// SDK\n',
             'Package.swift': '// immutable checksum abc123\n',
         }
         for name, content in files.items():
@@ -118,6 +118,11 @@ class ReleaseTests(unittest.TestCase):
     def test_dev_edit_keeps_published_integrity_but_release_check_rejects_it(self):
         (self.root / 'src/lib.rs').write_text('// a development-only edit\n')
         artifact.verify()
+        with self.assertRaisesRegex(AssertionError, 'stale'):
+            artifact.verify(check_source=True)
+        (self.root / 'src/lib.rs').write_text('// fixture\n')
+        artifact.verify(check_source=True)
+        (self.root / 'scripts/ci-build-parallel.py').write_text('# changed build flag\n')
         with self.assertRaisesRegex(AssertionError, 'stale'):
             artifact.verify(check_source=True)
 
@@ -313,21 +318,32 @@ class ParallelCiTests(unittest.TestCase):
             fake_proc = FakeProc()
             cancel = threading.Event()
 
+            seen_avd_envs = []
+
             def fake_subproc_run(args, **kwargs):
+                if 'create' in args and 'avd' in args:
+                    seen_avd_envs.append(('avdmanager', kwargs.get('env', {}).get('ANDROID_AVD_HOME')))
                 if 'getprop' in args:
                     cancel.set()
                     return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
 
+            def fake_popen(args, **kwargs):
+                seen_avd_envs.append(('emulator', kwargs.get('env', {}).get('ANDROID_AVD_HOME')))
+                return fake_proc
+
             with patch.object(parallel_ci, 'ROOT', root), \
-                 patch.object(parallel_ci, 'run_checked'), \
+                 patch.object(parallel_ci, 'run_cancellable', return_value=subprocess.CompletedProcess([], 0, '', '')), \
                  patch.object(parallel_ci.subprocess, 'run', side_effect=fake_subproc_run), \
-                 patch.object(parallel_ci.subprocess, 'Popen', return_value=fake_proc), \
+                 patch.object(parallel_ci.subprocess, 'Popen', side_effect=fake_popen), \
                  patch.object(parallel_ci.time, 'sleep'):
                 proc, _, log_file = parallel_ci.boot_android_emulator(cancel_event=cancel)
             self.assertIsNone(proc)
             self.assertIsNone(log_file)
             self.assertTrue(fake_proc.killed)
+            self.assertEqual(2, len(seen_avd_envs))
+            self.assertTrue(seen_avd_envs[0][1])
+            self.assertEqual(seen_avd_envs[0][1], seen_avd_envs[1][1])
 
             fake_proc_timeout = FakeProc()
             clock = [0.0]
@@ -337,7 +353,7 @@ class ParallelCiTests(unittest.TestCase):
                 return clock[0]
 
             with patch.object(parallel_ci, 'ROOT', root), \
-                 patch.object(parallel_ci, 'run_checked'), \
+                 patch.object(parallel_ci, 'run_cancellable', return_value=subprocess.CompletedProcess([], 0, '', '')), \
                  patch.object(parallel_ci.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='', stderr='')), \
                  patch.object(parallel_ci.subprocess, 'Popen', return_value=fake_proc_timeout), \
                  patch.object(parallel_ci.time, 'monotonic', side_effect=advancing_monotonic), \
@@ -345,6 +361,72 @@ class ParallelCiTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'did not finish booting'):
                     parallel_ci.boot_android_emulator()
             self.assertTrue(fake_proc_timeout.killed)
+
+    def test_terminate_emulator_kills_process_even_when_adb_times_out(self):
+        class StubProc:
+            def __init__(self):
+                self.waits = 0
+                self.killed = False
+
+            def poll(self):
+                return None if not self.killed else 0
+
+            def wait(self, timeout=None):
+                self.waits += 1
+                if not self.killed:
+                    raise subprocess.TimeoutExpired('emulator', timeout)
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        proc = StubProc()
+        with patch.object(parallel_ci.subprocess, 'run', side_effect=subprocess.TimeoutExpired('adb', 10)):
+            parallel_ci.terminate_emulator(proc, '/usr/bin/adb')
+        self.assertGreaterEqual(proc.waits, 1)
+        self.assertTrue(proc.killed)
+
+    def test_verify_android_outputs_requires_poms_and_release_apk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            concrete = [
+                'sdk/android/build/outputs/aar/android-release.aar',
+                'sdk/android/build/publications/release/pom-default.xml',
+                'sdk/jvm/build/libs/bark-bolt-ffi-jvm-linux-x86_64-0.14.0.jar',
+                'sdk/jvm/build/publications/jvm/pom-default.xml',
+                'sdk/jvm/build/ci-runtime/test-classes.txt',
+                'examples/android/build/outputs/apk/debug/android-debug.apk',
+                'examples/android/build/outputs/apk/androidTest/debug/android-debug-androidTest.apk',
+                'examples/android/build/outputs/apk/release/android-release-unsigned.apk',
+                'dist/android/desktopJniLibs/linux-x86_64/libbark_bolt_ffi_jni.so',
+            ]
+            for rel in concrete:
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'ok')
+            parallel_ci.verify_android_outputs(root, check_git_clean=False)
+            (root / 'sdk/android/build/publications/release/pom-default.xml').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'publications/release'):
+                parallel_ci.verify_android_outputs(root, check_git_clean=False)
+            (root / 'sdk/android/build/publications/release/pom-default.xml').write_bytes(b'ok')
+            (root / 'examples/android/build/outputs/apk/release/android-release-unsigned.apk').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'apk/release'):
+                parallel_ci.verify_android_outputs(root, check_git_clean=False)
+
+    def test_run_cancellable_aborts_running_subprocess_promptly(self):
+        import threading
+        import time
+
+        cancel = threading.Event()
+        timer = threading.Timer(0.15, cancel.set)
+        timer.start()
+        t0 = time.monotonic()
+        try:
+            res = parallel_ci.run_cancellable(['sleep', '30'], cancel_event=cancel, timeout=30)
+        finally:
+            timer.cancel()
+        self.assertIsNone(res)
+        self.assertLess(time.monotonic() - t0, 5.0)
 
 
 if __name__ == '__main__':

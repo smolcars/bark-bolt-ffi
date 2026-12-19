@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -89,6 +90,126 @@ def run_checked(args, *, env=None, cwd=ROOT, capture=False, timeout=None, stdin_
             detail = f'\n--- stdout ---\n{tail_out}\n--- stderr ---\n{tail_err}'
         raise RuntimeError(f'Command failed ({result.returncode}): {shlex.join(map(str, args))}{detail}')
     return result
+
+
+def _terminate_process_group(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, ProcessLookupError):
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+
+
+def run_cancellable(args, *, cancel_event=None, env=None, cwd=ROOT, timeout=None, stdin_text=None):
+    if cancel_event is None:
+        return run_checked(args, env=env, cwd=cwd, capture=True, timeout=timeout, stdin_text=stdin_text)
+    if cancel_event.is_set():
+        return None
+    merged_env = os.environ.copy()
+    if env:
+        for key, value in env.items():
+            if value is None:
+                merged_env.pop(key, None)
+            else:
+                merged_env[key] = value
+    with tempfile.TemporaryFile('w+t') as out_f, tempfile.TemporaryFile('w+t') as err_f:
+        in_f = None
+        try:
+            if stdin_text is not None:
+                in_f = tempfile.TemporaryFile('w+t')
+                in_f.write(stdin_text)
+                in_f.seek(0)
+            proc = subprocess.Popen(
+                args,
+                cwd=cwd,
+                env=merged_env,
+                stdin=in_f if in_f is not None else subprocess.DEVNULL,
+                stdout=out_f,
+                stderr=err_f,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + timeout if timeout is not None else None
+            while proc.poll() is None:
+                if cancel_event.is_set():
+                    _terminate_process_group(proc)
+                    return None
+                if deadline is not None and time.monotonic() >= deadline:
+                    _terminate_process_group(proc)
+                    raise RuntimeError(f'Command timed out after {timeout}s: {shlex.join(map(str, args))}')
+                time.sleep(0.25)
+            out_f.seek(0)
+            err_f.seek(0)
+            stdout_text = out_f.read()
+            stderr_text = err_f.read()
+            if proc.returncode != 0:
+                if cancel_event.is_set():
+                    return None
+                detail = f'\n--- stdout ---\n{stdout_text[-8000:]}\n--- stderr ---\n{stderr_text[-8000:]}'
+                raise RuntimeError(f'Command failed ({proc.returncode}): {shlex.join(map(str, args))}{detail}')
+            return subprocess.CompletedProcess(args, proc.returncode, stdout_text, stderr_text)
+        finally:
+            if in_f is not None:
+                in_f.close()
+
+
+def resolve_adb():
+    android_home = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or '/usr/local/lib/android/sdk')
+    return shutil.which('adb') or str(android_home / 'platform-tools/adb')
+
+
+def kill_adb_server(adb):
+    try:
+        subprocess.run(
+            [adb, 'kill-server'],
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+REQUIRED_ANDROID_OUTPUTS = [
+    'sdk/android/build/outputs/aar/*.aar',
+    'sdk/android/build/publications/release/*.xml',
+    'sdk/jvm/build/libs/*.jar',
+    'sdk/jvm/build/publications/jvm/*.xml',
+    'sdk/jvm/build/ci-runtime/test-classes.txt',
+    'examples/android/build/outputs/apk/debug/android-debug.apk',
+    'examples/android/build/outputs/apk/androidTest/debug/android-debug-androidTest.apk',
+    'examples/android/build/outputs/apk/release/*.apk',
+    'dist/android/desktopJniLibs/**/*.so',
+]
+
+
+def verify_android_outputs(root=ROOT, *, check_git_clean=True):
+    root = Path(root)
+    if check_git_clean:
+        run_checked(['git', 'diff', '--exit-code', 'HEAD'], cwd=root, capture=True)
+    for pattern in REQUIRED_ANDROID_OUTPUTS:
+        matches = [p for p in root.glob(pattern) if p.is_file()]
+        if not matches:
+            raise RuntimeError(f'Missing required Android/JVM build output: {pattern}')
 
 
 def boltffi_binary():
@@ -361,7 +482,7 @@ def build_desktop_linux_staticlib(jobs):
     elif libs_cache.exists():
         libs = json.loads(libs_cache.read_text())
     else:
-        # Force a fresh metadata-only print if Cargo skipped rustc on a cached no-op build.
+        # Fallback to standard Linux staticlib deps when Cargo skips rustc on a cached no-op build.
         libs = ['-lgcc_s', '-lutil', '-lrt', '-lpthread', '-lm', '-ldl', '-lc']
     staticlib = slice_dir / 'x86_64-unknown-linux-gnu/release/libbark_bolt_ffi.a'
     if not staticlib.exists():
@@ -407,22 +528,32 @@ def regtest_stack_specs(run_prefix, count):
     ]
 
 
-def start_regtest_stacks(stacks):
+def start_regtest_stacks(stacks, cancel_event=None):
     t0 = time.monotonic()
     compose = ['docker', 'compose', '-f', str(ROOT / 'regtest/compose.yaml')]
-    # Pull and build watchmand once so parallel stacks hit BuildKit cache cleanly.
-    run_checked([*compose, 'pull', '--quiet'], capture=True)
-    run_checked([*compose, 'build', 'watchmand'], capture=True)
+    # Pull (including cli profile) and build watchmand once so parallel stacks hit BuildKit cache cleanly.
+    if run_cancellable([*compose, '--profile', 'cli', 'pull', '--quiet'], cancel_event=cancel_event) is None:
+        return []
+    if run_cancellable([*compose, 'build', 'watchmand'], cancel_event=cancel_event) is None:
+        return []
     log(f'  pulled RegTest images & built watchmand in {time.monotonic() - t0:.1f}s')
 
     def boot_stack(stack):
+        if cancel_event and cancel_event.is_set():
+            return None
         ts = time.monotonic()
         env = {
             'COMPOSE_PROJECT_NAME': stack['name'],
             'BITCOIN_PORT': stack['bitcoin_port'],
             'ARK_PORT': stack['ark_port'],
         }
-        run_checked(['bash', str(ROOT / 'scripts/ark-dev.sh'), 'setup-everything'], env=env, capture=True, timeout=300)
+        if run_cancellable(
+            ['bash', str(ROOT / 'scripts/ark-dev.sh'), 'setup-everything'],
+            cancel_event=cancel_event,
+            env=env,
+            timeout=300,
+        ) is None:
+            return None
         log(f'  RegTest stack {stack["name"]} ({stack["bitcoin_port"]}/{stack["ark_port"]}) ready in {time.monotonic() - ts:.1f}s')
         return stack
 
@@ -431,6 +562,8 @@ def start_regtest_stacks(stacks):
         for future in as_completed(futures):
             future.result()
 
+    if cancel_event and cancel_event.is_set():
+        return []
     log(f'All {len(stacks)} isolated RegTest stacks ready in {time.monotonic() - t0:.1f}s')
     return stacks
 
@@ -438,18 +571,28 @@ def start_regtest_stacks(stacks):
 def terminate_emulator(emu_proc, adb, emu_log=None):
     try:
         if emu_proc is not None and emu_proc.poll() is None:
-            subprocess.run(
-                [adb, '-s', 'emulator-5554', 'emu', 'kill'],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-            )
+            try:
+                subprocess.run(
+                    [adb, '-s', 'emulator-5554', 'emu', 'kill'],
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                pass
             try:
                 emu_proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
-                emu_proc.kill()
-                emu_proc.wait(timeout=5)
+                try:
+                    emu_proc.kill()
+                except OSError:
+                    pass
+                try:
+                    emu_proc.wait(timeout=5)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
     finally:
         if emu_log is not None:
             try:
@@ -463,17 +606,21 @@ def boot_android_emulator(cancel_event=None):
     android_home = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or '/usr/local/lib/android/sdk')
     sdkmanager = shutil.which('sdkmanager') or str(android_home / 'cmdline-tools/latest/bin/sdkmanager')
     avdmanager = shutil.which('avdmanager') or str(android_home / 'cmdline-tools/latest/bin/avdmanager')
-    adb = shutil.which('adb') or str(android_home / 'platform-tools/adb')
+    adb = resolve_adb()
     emulator_bin = android_home / 'emulator/emulator'
+    avd_home = Path(os.environ.get('ANDROID_AVD_HOME') or (Path.home() / '.android/avd'))
+    avd_home.mkdir(parents=True, exist_ok=True)
+    avd_env = {**os.environ, 'ANDROID_AVD_HOME': str(avd_home)}
 
     if cancel_event and cancel_event.is_set():
         return None, adb, None
 
-    run_checked(
+    if run_cancellable(
         [sdkmanager, '--install', 'emulator', 'system-images;android-35;default;x86_64', '--channel=0'],
-        capture=True,
+        cancel_event=cancel_event,
         stdin_text='y\n' * 32,
-    )
+    ) is None:
+        return None, adb, None
     log(f'  emulator & API 35 x86_64 image installed in {time.monotonic() - t0:.1f}s')
     if cancel_event and cancel_event.is_set():
         return None, adb, None
@@ -482,6 +629,7 @@ def boot_android_emulator(cancel_event=None):
         [avdmanager, 'create', 'avd', '--force', '-n', 'ci_pixel_7',
          '--package', 'system-images;android-35;default;x86_64',
          '--device', 'pixel_7'],
+        env=avd_env,
         input='no\n',
         text=True,
         stdout=subprocess.PIPE,
@@ -515,6 +663,7 @@ def boot_android_emulator(cancel_event=None):
             '-no-boot-anim',
             '-no-metrics',
         ],
+        env=avd_env,
         stdin=subprocess.DEVNULL,
         stdout=emu_log,
         stderr=subprocess.STDOUT,
@@ -564,6 +713,8 @@ def boot_android_emulator(cancel_event=None):
                 return None, adb, None
             run_checked(cmd, capture=True, timeout=30)
 
+        if cancel_event and cancel_event.is_set():
+            return None, adb, None
         log(f'Android emulator booted & ready in {time.monotonic() - t0:.1f}s')
         handed_off = True
         return emu_proc, adb, emu_log
@@ -623,7 +774,7 @@ def collect_regtest_logs(stacks):
         env = os.environ.copy()
         env['COMPOSE_PROJECT_NAME'] = stack['name']
         proc = subprocess.run(
-            ['docker', 'compose', '-f', str(ROOT / 'regtest/compose.yaml'), 'logs', '--tail=100'],
+            ['docker', 'compose', '-f', str(ROOT / 'regtest/compose.yaml'), 'logs', '--tail=200'],
             cwd=ROOT,
             env=env,
             text=True,
@@ -648,7 +799,7 @@ def build_and_test_android(pr_build=False, run_live=True):
     stacks = regtest_stack_specs(run_prefix, 6) if run_live else []
     emu_proc = None
     emu_log = None
-    adb = 'adb'
+    adb = resolve_adb()
     cancel_event = threading.Event()
 
     with tempfile.TemporaryDirectory(prefix='bark-android-overlays-') as tmpdir:
@@ -658,7 +809,7 @@ def build_and_test_android(pr_build=False, run_live=True):
         emu_future = None
         if run_live:
             # Start 6 isolated stacks (1 Android app + 3 Rust lanes + 2 JVM lanes) & emulator immediately.
-            regtest_future = bg_pool.submit(start_regtest_stacks, stacks)
+            regtest_future = bg_pool.submit(start_regtest_stacks, stacks, cancel_event)
             emu_future = bg_pool.submit(boot_android_emulator, cancel_event)
 
         try:
@@ -776,6 +927,7 @@ def build_and_test_android(pr_build=False, run_live=True):
 
             run_checked([sys.executable, str(ROOT / 'scripts/check-android-alignment.py')])
             run_checked([sys.executable, str(ROOT / 'scripts/check-kotlin-artifacts.py')])
+            verify_android_outputs()
             # Stop Gradle daemon before cache save / live tests so no file locks remain.
             subprocess.run(['./gradlew', '--stop'], cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -856,20 +1008,18 @@ def build_and_test_android(pr_build=False, run_live=True):
         finally:
             cancel_event.set()
             if stacks:
-                collect_regtest_logs(stacks)
+                try:
+                    collect_regtest_logs(stacks)
+                except Exception:
+                    pass
+            bg_pool.shutdown(wait=True, cancel_futures=True)
+            if emu_proc is None and emu_future is not None and emu_future.done() and not emu_future.cancelled():
+                if emu_future.exception() is None:
+                    emu_proc, adb, emu_log = emu_future.result()
             if emu_proc is not None:
                 terminate_emulator(emu_proc, adb, emu_log)
-            elif emu_future is not None:
-                def _cleanup_late(fut):
-                    if fut.cancelled() or fut.exception() is not None:
-                        return
-                    late_proc, late_adb, late_log = fut.result()
-                    terminate_emulator(late_proc, late_adb, late_log)
-
-                emu_future.add_done_callback(_cleanup_late)
             if run_live:
-                subprocess.run([adb, 'kill-server'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            bg_pool.shutdown(wait=False, cancel_futures=True)
+                kill_adb_server(adb)
 
 
 def main():
