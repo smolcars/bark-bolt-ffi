@@ -229,7 +229,7 @@ class ParallelCiTests(unittest.TestCase):
         stderr = (
             'warning: unrelated\n'
             'note: Link against the following native artifacts when linking against this static library.\n'
-            'note: native-static-libs: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc\n'
+            '\x1b[1m\x1b[32mnote\x1b[0m: native-static-libs: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc\x1b[0m\n'
         )
         libs = parallel_ci.parse_native_static_libs(stderr)
         self.assertEqual(['-lgcc_s', '-lutil', '-lrt', '-lpthread', '-lm', '-ldl', '-lc'], libs)

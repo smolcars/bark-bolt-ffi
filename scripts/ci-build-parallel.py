@@ -164,8 +164,12 @@ def boltffi_expansion_env(root=ROOT):
     }
 
 
+ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;?]*[a-zA-Z]')
+
+
 def parse_native_static_libs(stderr_text):
-    for line in stderr_text.splitlines():
+    clean = ANSI_ESCAPE_RE.sub('', stderr_text)
+    for line in clean.splitlines():
         marker = 'native-static-libs:'
         if marker in line:
             tail = line.split(marker, 1)[1].strip()
@@ -328,6 +332,7 @@ def build_desktop_linux_staticlib(jobs):
     slice_dir.mkdir(parents=True, exist_ok=True)
     env = {
         'RUSTUP_TOOLCHAIN': RUSTUP_TOOLCHAIN,
+        'CARGO_TERM_COLOR': 'never',
         'CARGO_PROFILE_DEV_DEBUG': '0',
         'CARGO_CACHE_AUTO_CLEAN_FREQUENCY': 'never',
         'CARGO_NET_OFFLINE': 'true',
@@ -438,7 +443,7 @@ def boot_android_emulator():
     emulator_bin = android_home / 'emulator/emulator'
 
     run_checked(
-        [sdkmanager, '--install', 'emulator', 'system-images;android-35;default;x86_64'],
+        [sdkmanager, '--install', 'emulator', 'system-images;android-35;default;x86_64', '--channel=0'],
         capture=True,
         stdin_text='y\n' * 32,
     )
@@ -456,6 +461,16 @@ def boot_android_emulator():
     if proc.returncode != 0:
         raise RuntimeError(f'avdmanager failed: {proc.stderr}\n{proc.stdout}')
 
+    # Start adb daemon with DEVNULL stdio so it never inherits capture pipes from later commands.
+    subprocess.run(
+        [adb, 'start-server'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=30,
+    )
+
     emu_log = (ROOT / 'emulator.log').open('w')
     emu_proc = subprocess.Popen(
         [
@@ -468,29 +483,40 @@ def boot_android_emulator():
             '-noaudio',
             '-no-boot-anim',
             '-no-metrics',
-            '-camera-back', 'none',
-            '-camera-front', 'none',
-            '-memory', '4096',
-            '-cores', '4',
         ],
+        stdin=subprocess.DEVNULL,
         stdout=emu_log,
         stderr=subprocess.STDOUT,
     )
 
     deadline = time.monotonic() + 240
-    run_checked([adb, 'wait-for-device'], capture=True, timeout=180)
     while time.monotonic() < deadline:
         if emu_proc.poll() is not None:
             emu_log.close()
             raise RuntimeError(f'Android emulator exited early ({emu_proc.returncode}):\n' + (ROOT / 'emulator.log').read_text()[-2000:])
-        boot = subprocess.run([adb, '-s', 'emulator-5554', 'shell', 'getprop', 'sys.boot_completed'], text=True, capture_output=True)
-        if boot.returncode == 0 and boot.stdout.strip() == '1':
-            pm = subprocess.run([adb, '-s', 'emulator-5554', 'shell', 'pm', 'path', 'android'], text=True, capture_output=True)
-            if pm.returncode == 0 and 'package:' in pm.stdout:
-                break
+        try:
+            boot = subprocess.run(
+                [adb, '-s', 'emulator-5554', 'shell', 'getprop', 'sys.boot_completed'],
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            if boot.returncode == 0 and boot.stdout.strip() == '1':
+                pm = subprocess.run(
+                    [adb, '-s', 'emulator-5554', 'shell', 'pm', 'path', 'android'],
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                if pm.returncode == 0 and 'package:' in pm.stdout:
+                    break
+        except subprocess.TimeoutExpired:
+            pass
         time.sleep(1)
     else:
-        raise RuntimeError('Android emulator did not finish booting within 240s')
+        emu_log.close()
+        tail = (ROOT / 'emulator.log').read_text()[-2000:] if (ROOT / 'emulator.log').exists() else ''
+        raise RuntimeError(f'Android emulator did not finish booting within 240s:\n{tail}')
 
     for cmd in [
         [adb, '-s', 'emulator-5554', 'shell', 'input', 'keyevent', '82'],
@@ -498,7 +524,7 @@ def boot_android_emulator():
         [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'transition_animation_scale', '0.0'],
         [adb, '-s', 'emulator-5554', 'shell', 'settings', 'put', 'global', 'animator_duration_scale', '0.0'],
     ]:
-        run_checked(cmd, capture=True)
+        run_checked(cmd, capture=True, timeout=30)
 
     log(f'Android emulator booted & ready in {time.monotonic() - t0:.1f}s')
     return emu_proc, adb
@@ -575,7 +601,6 @@ def build_and_test_android(pr_build=False, run_live=True):
     target_root = base_target_dir()
     gradle_workers = str(min(16, max(4, (os.cpu_count() or 8) // 2)))
     log(f'Starting unified Android pipeline: {len(targets)} Android ABIs + desktop JVM + Rust tests (CARGO_BUILD_JOBS={jobs}/worker)')
-    prefetch_cargo_deps({'RUSTUP_TOOLCHAIN': RUSTUP_TOOLCHAIN, 'CARGO_CACHE_AUTO_CLEAN_FREQUENCY': 'never'})
 
     run_prefix = os.environ.get('COMPOSE_PROJECT_NAME', f'bark-ci-{os.getpid()}')
     stacks = regtest_stack_specs(run_prefix, 6) if run_live else []
@@ -593,6 +618,7 @@ def build_and_test_android(pr_build=False, run_live=True):
             emu_future = bg_pool.submit(boot_android_emulator)
 
         try:
+            prefetch_cargo_deps({'RUSTUP_TOOLCHAIN': RUSTUP_TOOLCHAIN, 'CARGO_CACHE_AUTO_CLEAN_FREQUENCY': 'never'})
             def build_android_abi(arch, triple):
                 t0 = time.monotonic()
                 overlay = tmp / f'{triple}.toml'
@@ -794,7 +820,9 @@ def build_and_test_android(pr_build=False, run_live=True):
                     emu_proc.wait(timeout=15)
                 except subprocess.TimeoutExpired:
                     emu_proc.kill()
-            bg_pool.shutdown(wait=False)
+            if run_live:
+                subprocess.run([adb, 'kill-server'], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            bg_pool.shutdown(wait=False, cancel_futures=True)
 
 
 def main():
