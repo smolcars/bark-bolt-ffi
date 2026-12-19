@@ -92,10 +92,11 @@ for `android`, `blacksmith-12vcpu-macos-15` for `apple`),
 Preserves all Rust wallet/persistence/validation behavior, release profiles, ABI matrices,
 verification gates, and release artifact layouts.
 
-- [ ] Drop unused `cdylib` and implement parallel target build/pack and parallel RegTest orchestration.
-- [ ] Update `.github/workflows/ci.yml` and add `.github/workflows/cache-keepalive.yml`.
-- [ ] Pass local Rust, Python, shell, and parallel Apple build/contract checks.
-- [ ] Pass hosted PR CI (cold and warm runs) and record measured timings and cost.
+- [x] Drop unused `cdylib` and implement parallel target build/pack and parallel RegTest orchestration (`scripts/ci-build-parallel.py`, `scripts/app-regtest.py --skip-setup`, `scripts/swift-artifact.py` provenance).
+- [x] Update `.github/workflows/ci.yml` and add `.github/workflows/cache-keepalive.yml`.
+- [x] Pass local Rust, Python (25/25), shell, YAML, and parallel Apple build/contract checks (`76.9s` warm 3-slice local build).
+- [x] Pass hosted PR CI cold ([`50502856438`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50502856438) `rust` 1m 43s / `apple` 5m 55s; [`50506446759`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50506446759) attempt 1 `android` 5m 24s) and warm end-to-end ([`50506446759`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50506446759) attempt 2: **3m 04s** total, ~$0.69/run — `rust` 50s, `android` 2m 42s with all 6 live RegTest lanes in 44.2s, `apple` 2m 39s; 7.6x–13.6x faster and 2.1x–3.3x cheaper than baseline).
+- [ ] Post-merge verification on `main`: confirm full 5-slice Apple + 3-ABI Android `main` push run and run `.github/workflows/cache-keepalive.yml` via `workflow_dispatch`.
 
 ### 36 — Bark 0.9.3
 

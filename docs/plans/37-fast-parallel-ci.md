@@ -113,5 +113,20 @@ Local Apple M4 measurements of `bark-bolt-ffi`:
 - `python3 scripts/swift-artifact.py --check-build`: passed all 3 PR Apple slices.
 - `swift test --package-path tests/swift`: passed (12 offline contract tests passed, 8 RegTest-gated tests skipped, 0 failures).
 
-### Hosted CI runs
-*(Pending PR cold and warm validation runs.)*
+### Hosted CI runs (PR #17 on Blacksmith)
+
+- **Cold measurements (0% cache hit)**:
+  - `rust` (`blacksmith-8vcpu-ubuntu-2404`, run [`50502856438`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50502856438)): **1m 43s** (~$0.032).
+  - `apple` (`blacksmith-12vcpu-macos-15`, run [`50502856438`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50502856438)): **5m 55s** (~$0.960; 3 release slices concurrently in ~258s, XCFramework pack 4.3s, parallel Swift + iOS unit/UI tests 26s, cache save 16s).
+  - `android` (`blacksmith-32vcpu-ubuntu-2404`, run [`50506446759`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50506446759) attempt 1 on `e958ad4`): **5m 24s** (~$0.384; 2 ABIs + Linux desktop + 5 test binaries + bindgen/parity + Gradle P1 in 193s, link 2.5s, Gradle P2 35.2s, alignment/artifact/output checks, 6 RegTest stacks + emulator booted behind build with 0.0s extra wait, all 6 live RegTest lanes in 41.4s, cache save 9s).
+  - Combined cold PR wall time: **~5m 55s** (~$1.38/run vs 41m 36s / ~$1.58 cold PR baseline — **7.0x faster** and cheaper).
+- **Warm end-to-end PR run** (run [`50506446759`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50506446759) attempt 2 on `e958ad4`, all 3 jobs warm):
+  - **Total wall time**: **3m 04s** (`15:49:36Z` → `15:52:40Z`), **~$0.69/run** (vs 23m 24s / ~$1.42 warm PR baseline, 28m 00s / ~$2.31 main baseline, 41m 36s / ~$1.58 cold PR baseline — **7.6x–13.6x faster** and **2.1x–3.3x cheaper**).
+  - `rust` (`blacksmith-8vcpu-ubuntu-2404`, job `155843069678`): **50s** (~$0.016; cache restored in 3s; fmt, clippy, cargo test, 25 Python tests, shellcheck, ark-dev.sh).
+  - `android` (`blacksmith-32vcpu-ubuntu-2404`, job `155843069810`): **2m 42s** (~$0.192; 1,789 MB Rust cache restored in 8s, 673 MB Gradle cache restored in 3s; parallel builds 52.9s, link 3.5s, Gradle P2 8.7s, emulator boot 56.3s + 6 RegTest stacks 57.6s with 0.0s extra wait; all 6 live RegTest lanes in 44.2s covering 2/2 Android instrumentation, Android app live smoke, 143/143 Rust tests, 19/19 unpacked + 19/19 packaged JVM tests, 19/19 offline JVM tests, 210/83/31/2 API parity, 16 KB alignment, AAR/JAR/POM/APK checks).
+  - `apple` (`blacksmith-12vcpu-macos-15`, job `155843069870`): **2m 39s** (~$0.480; 1,432 MB Rust cache restored in 11s; 3 release slices + Swift bindgen + XCFramework pack 1m 21s; parallel `swift-artifact.py --check-build` + 20 Swift contract tests + `xcodebuild test` 3 unit + 1 UI test in 27s).
+
+### Remaining limits (post-merge)
+- Full 5-slice Apple (`+ x86_64-apple-ios`, `x86_64-apple-darwin`) and 3-ABI Android (`+ armv7-linux-androideabi`) matrix build executes on `push` to `main` / `v*` tags after merge.
+- `.github/workflows/cache-keepalive.yml` scheduled/manual execution against `main` caches will run once merged to `main`.
+- Because `Cargo.toml` changed `[lib] crate-type` and `scripts/swift-artifact.py` now includes `scripts/ci-build-parallel.py` in `source_digest()`, the next release tag requires staging a fresh Swift release artifact via `scripts/swift-artifact.py --stage-release` (expected).
