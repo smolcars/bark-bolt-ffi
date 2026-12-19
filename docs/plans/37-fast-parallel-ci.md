@@ -108,7 +108,7 @@ Local Apple M4 measurements of `bark-bolt-ffi`:
 
 ### Local checks (Apple M4 10-core)
 - `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`: passed.
-- `python3 scripts/swift-artifact.py`, `python3 -m unittest discover -s tests/python -v` (23/23), `shellcheck`, `bash tests/shell/ark-dev.sh`, `ruby -ryaml` workflow parse, `git diff --check`: passed.
+- `python3 scripts/swift-artifact.py`, `python3 -m unittest discover -s tests/python -v` (25/25), `shellcheck`, `bash tests/shell/ark-dev.sh`, `ruby -ryaml` workflow parse, `git diff --check`: passed.
 - `BARK_PR_BUILD=1 python3 scripts/ci-build-parallel.py apple` (warm lock-free 3-slice build): **76.9s** total (prefetch 0.2s; Swift bindgen 3.0s; `aarch64-apple-darwin` 71.4s, `aarch64-apple-ios` 72.2s, `aarch64-apple-ios-sim` 72.2s concurrently; XCFramework + SwiftPM pack 4.4s).
 - `python3 scripts/swift-artifact.py --check-build`: passed all 3 PR Apple slices.
 - `swift test --package-path tests/swift`: passed (12 offline contract tests passed, 8 RegTest-gated tests skipped, 0 failures).

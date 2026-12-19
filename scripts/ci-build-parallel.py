@@ -92,30 +92,44 @@ def run_checked(args, *, env=None, cwd=ROOT, capture=False, timeout=None, stdin_
     return result
 
 
+class _AnyEvent:
+    def __init__(self, *events):
+        self._events = [e for e in events if e is not None]
+
+    def is_set(self):
+        return any(e.is_set() for e in self._events)
+
+
 def _terminate_process_group(proc):
-    if proc.poll() is not None:
-        return
+    pgid = proc.pid
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(pgid, signal.SIGTERM)
     except (OSError, ProcessLookupError):
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        proc.poll()
         try:
-            proc.terminate()
-        except OSError:
-            pass
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            break
+        time.sleep(0.05)
     try:
-        proc.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (OSError, ProcessLookupError):
+        os.killpg(pgid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        if proc.poll() is None:
             try:
                 proc.kill()
             except OSError:
                 pass
-        try:
-            proc.wait(timeout=5)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+    try:
+        proc.wait(timeout=5)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
 
 
 def run_cancellable(args, *, cancel_event=None, env=None, cwd=ROOT, timeout=None, stdin_text=None):
@@ -538,8 +552,11 @@ def start_regtest_stacks(stacks, cancel_event=None):
         return []
     log(f'  pulled RegTest images & built watchmand in {time.monotonic() - t0:.1f}s')
 
+    local_cancel = threading.Event()
+    effective_cancel = _AnyEvent(cancel_event, local_cancel)
+
     def boot_stack(stack):
-        if cancel_event and cancel_event.is_set():
+        if effective_cancel.is_set():
             return None
         ts = time.monotonic()
         env = {
@@ -549,7 +566,7 @@ def start_regtest_stacks(stacks, cancel_event=None):
         }
         if run_cancellable(
             ['bash', str(ROOT / 'scripts/ark-dev.sh'), 'setup-everything'],
-            cancel_event=cancel_event,
+            cancel_event=effective_cancel,
             env=env,
             timeout=300,
         ) is None:
@@ -559,8 +576,12 @@ def start_regtest_stacks(stacks, cancel_event=None):
 
     with ThreadPoolExecutor(max_workers=len(stacks)) as pool:
         futures = [pool.submit(boot_stack, s) for s in stacks]
-        for future in as_completed(futures):
-            future.result()
+        try:
+            for future in as_completed(futures):
+                future.result()
+        except Exception:
+            local_cancel.set()
+            raise
 
     if cancel_event and cancel_event.is_set():
         return []
@@ -625,18 +646,16 @@ def boot_android_emulator(cancel_event=None):
     if cancel_event and cancel_event.is_set():
         return None, adb, None
 
-    proc = subprocess.run(
+    if run_cancellable(
         [avdmanager, 'create', 'avd', '--force', '-n', 'ci_pixel_7',
          '--package', 'system-images;android-35;default;x86_64',
          '--device', 'pixel_7'],
-        env=avd_env,
-        input='no\n',
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f'avdmanager failed: {proc.stderr}\n{proc.stdout}')
+        cancel_event=cancel_event,
+        env={'ANDROID_AVD_HOME': str(avd_home)},
+        timeout=120,
+        stdin_text='no\n',
+    ) is None:
+        return None, adb, None
     if cancel_event and cancel_event.is_set():
         return None, adb, None
 
@@ -768,21 +787,31 @@ def run_android_instrumentation(adb):
     log(f'  {match.group(1)} Android instrumentation tests passed in {time.monotonic() - t0:.1f}s')
 
 
-def collect_regtest_logs(stacks):
+def collect_regtest_logs(stacks, *, strict=False, timeout=30):
     chunks = []
+    failures = []
     for stack in stacks:
         env = os.environ.copy()
         env['COMPOSE_PROJECT_NAME'] = stack['name']
-        proc = subprocess.run(
-            ['docker', 'compose', '-f', str(ROOT / 'regtest/compose.yaml'), 'logs', '--tail=200'],
-            cwd=ROOT,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-        chunks.append(f'=== {stack["name"]} ({stack["bitcoin_port"]}/{stack["ark_port"]}) ===\n{proc.stdout}\n')
+        try:
+            proc = subprocess.run(
+                ['docker', 'compose', '-f', str(ROOT / 'regtest/compose.yaml'), 'logs', '--tail=200'],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+            )
+            chunks.append(f'=== {stack["name"]} ({stack["bitcoin_port"]}/{stack["ark_port"]}) ===\n{proc.stdout}\n')
+            if proc.returncode != 0:
+                failures.append(f'{stack["name"]}: exit {proc.returncode}')
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            chunks.append(f'=== {stack["name"]} ({stack["bitcoin_port"]}/{stack["ark_port"]}) ===\n<log collection failed: {exc}>\n')
+            failures.append(f'{stack["name"]}: {exc}')
     (ROOT / 'regtest.log').write_text('\n'.join(chunks))
+    if strict and failures:
+        raise RuntimeError('Failed to collect RegTest logs: ' + '; '.join(failures))
 
 
 def build_and_test_android(pr_build=False, run_live=True):
@@ -801,6 +830,7 @@ def build_and_test_android(pr_build=False, run_live=True):
     emu_log = None
     adb = resolve_adb()
     cancel_event = threading.Event()
+    live_succeeded = False
 
     with tempfile.TemporaryDirectory(prefix='bark-android-overlays-') as tmpdir:
         tmp = Path(tmpdir)
@@ -1005,21 +1035,27 @@ def build_and_test_android(pr_build=False, run_live=True):
                     raise RuntimeError('Live acceptance failures:\n' + '\n\n'.join(errors))
 
             log(f'All 6 parallel live RegTest lanes passed in {time.monotonic() - t_live:.1f}s')
+            live_succeeded = True
         finally:
             cancel_event.set()
-            if stacks:
-                try:
-                    collect_regtest_logs(stacks)
-                except Exception:
-                    pass
-            bg_pool.shutdown(wait=True, cancel_futures=True)
-            if emu_proc is None and emu_future is not None and emu_future.done() and not emu_future.cancelled():
-                if emu_future.exception() is None:
-                    emu_proc, adb, emu_log = emu_future.result()
-            if emu_proc is not None:
-                terminate_emulator(emu_proc, adb, emu_log)
-            if run_live:
-                kill_adb_server(adb)
+            log_error = None
+            try:
+                if stacks:
+                    collect_regtest_logs(stacks, strict=live_succeeded)
+            except Exception as exc:
+                if live_succeeded:
+                    log_error = exc
+            finally:
+                bg_pool.shutdown(wait=True, cancel_futures=True)
+                if emu_proc is None and emu_future is not None and emu_future.done() and not emu_future.cancelled():
+                    if emu_future.exception() is None:
+                        emu_proc, adb, emu_log = emu_future.result()
+                if emu_proc is not None:
+                    terminate_emulator(emu_proc, adb, emu_log)
+                if run_live:
+                    kill_adb_server(adb)
+            if log_error is not None:
+                raise log_error
 
 
 def main():

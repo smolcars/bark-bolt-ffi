@@ -320,9 +320,12 @@ class ParallelCiTests(unittest.TestCase):
 
             seen_avd_envs = []
 
-            def fake_subproc_run(args, **kwargs):
+            def fake_run_cancellable(args, **kwargs):
                 if 'create' in args and 'avd' in args:
                     seen_avd_envs.append(('avdmanager', kwargs.get('env', {}).get('ANDROID_AVD_HOME')))
+                return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+            def fake_subproc_run(args, **kwargs):
                 if 'getprop' in args:
                     cancel.set()
                     return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
@@ -333,7 +336,7 @@ class ParallelCiTests(unittest.TestCase):
                 return fake_proc
 
             with patch.object(parallel_ci, 'ROOT', root), \
-                 patch.object(parallel_ci, 'run_cancellable', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+                 patch.object(parallel_ci, 'run_cancellable', side_effect=fake_run_cancellable), \
                  patch.object(parallel_ci.subprocess, 'run', side_effect=fake_subproc_run), \
                  patch.object(parallel_ci.subprocess, 'Popen', side_effect=fake_popen), \
                  patch.object(parallel_ci.time, 'sleep'):
@@ -427,6 +430,37 @@ class ParallelCiTests(unittest.TestCase):
             timer.cancel()
         self.assertIsNone(res)
         self.assertLess(time.monotonic() - t0, 5.0)
+
+    def test_terminate_process_group_kills_sigterm_ignoring_descendant(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory) / 'child.pid'
+            script = (
+                f'python3 -c "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                f'open({str(pid_file)!r}, \'w\').write(str(os.getpid())); time.sleep(30)" & wait'
+            )
+            proc = subprocess.Popen(['bash', '-c', script], start_new_session=True)
+            deadline = time.monotonic() + 5.0
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            child_pid = int(pid_file.read_text().strip())
+            parallel_ci._terminate_process_group(proc)
+            time.sleep(0.1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(child_pid, 0)
+
+    def test_collect_regtest_logs_strict_mode_checks_compose_exit_codes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stacks = parallel_ci.regtest_stack_specs('ci-log-test', 2)
+            failed = subprocess.CompletedProcess(['docker'], 1, stdout='daemon unavailable\n')
+            with patch.object(parallel_ci, 'ROOT', root), \
+                 patch.object(parallel_ci.subprocess, 'run', return_value=failed):
+                parallel_ci.collect_regtest_logs(stacks, strict=False)
+                self.assertIn('daemon unavailable', (root / 'regtest.log').read_text())
+                with self.assertRaisesRegex(RuntimeError, 'Failed to collect RegTest logs'):
+                    parallel_ci.collect_regtest_logs(stacks, strict=True)
 
 
 if __name__ == '__main__':
