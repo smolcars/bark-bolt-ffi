@@ -81,6 +81,22 @@ different claims. Record them separately; do not mark one from evidence of anoth
 
 ## Tasks
 
+### 37 — Parallel Blacksmith CI builds (10x speedup at lower cost)
+
+**Engineering plan and affected paths:** [Parallel Blacksmith CI](plans/37-fast-parallel-ci.md),
+`Cargo.toml` (drop unused `cdylib`), `scripts/ci-build-parallel.py`,
+`scripts/app-regtest.py` (`--skip-setup`), `.github/workflows/ci.yml`
+(`blacksmith-8vcpu-ubuntu-2404` for `rust`, unified `blacksmith-32vcpu-ubuntu-2404`
+for `android`, `blacksmith-12vcpu-macos-15` for `apple`),
+`.github/workflows/cache-keepalive.yml`, `tests/python/test_tooling.py`, and `README.md`.
+Preserves all Rust wallet/persistence/validation behavior, release profiles, ABI matrices,
+verification gates, and release artifact layouts.
+
+- [ ] Drop unused `cdylib` and implement parallel target build/pack and parallel RegTest orchestration.
+- [ ] Update `.github/workflows/ci.yml` and add `.github/workflows/cache-keepalive.yml`.
+- [ ] Pass local Rust, Python, shell, and parallel Apple build/contract checks.
+- [ ] Pass hosted PR CI (cold and warm runs) and record measured timings and cost.
+
 ### 36 — Bark 0.9.3
 
 **Engineering plan and affected paths**

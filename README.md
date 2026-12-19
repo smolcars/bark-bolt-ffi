@@ -106,10 +106,16 @@ backend setup/funding/mining/RPC operation goes through the same Bash script.
 
 ## CI
 
-[SDK and native apps](.github/workflows/ci.yml) runs Rust checks and compiles Android
-SDKs, APKs and tests on the Nix-equipped `linux-blixt-europe` pool; fork/untrusted PRs require approval.
-Blacksmith runs those compiled tests, Android instrumentation and live RegTest.
-Apple SDK/app builds remain on Blacksmith.
+[SDK and native apps](.github/workflows/ci.yml) runs on Blacksmith runners:
+`rust` (`blacksmith-8vcpu-ubuntu-2404`) checks formatting, Clippy, offline tests,
+Python/shell suites, and Swift provenance; `android` (`blacksmith-32vcpu-ubuntu-2404`)
+builds Android ABIs, the Linux JVM desktop library, and Rust tests in parallel while
+overlapping Gradle Kotlin compilation, isolated RegTest stacks, and KVM emulator boot,
+then runs instrumentation, Rust/JVM live RegTest, and Android app smoke concurrently;
+`apple` (`blacksmith-12vcpu-macos-15`) builds all Apple slices in parallel, pre-boots
+the iOS Simulator, and runs Swift contract tests alongside Xcode iOS unit/UI tests.
+[CI cache keepalive](.github/workflows/cache-keepalive.yml) touches `main` caches every
+5 days so Blacksmith's 7-day idle eviction does not expire warm dependency layers.
 
 [Full cross-platform acceptance](.github/workflows/integration.yml) is manually
 dispatched on a macOS ARM64 runner with Xcode,

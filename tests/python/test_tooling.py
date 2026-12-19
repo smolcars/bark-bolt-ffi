@@ -22,6 +22,8 @@ artifact = load_script('swift-artifact')
 runner = load_script('ci-regtest-runner')
 alignment = load_script('check-android-alignment')
 android_ci = load_script('android-ci')
+parallel_ci = load_script('ci-build-parallel')
+app_regtest = load_script('app-regtest')
 
 
 class AndroidRuntimeTests(unittest.TestCase):
@@ -193,6 +195,98 @@ class RunnerTests(unittest.TestCase):
                           runner.REPOSITORY, '--ref', 'main', '--field',
                           'runner_label=bark-bolt-regtest-fixture'], args)
         self.assertTrue(invoke.call_args.kwargs['check'])
+
+
+class ParallelCiTests(unittest.TestCase):
+    def test_target_matrices_match_pr_and_main_contracts(self):
+        self.assertEqual(5, len(parallel_ci.apple_targets(pr_build=False)))
+        self.assertEqual(
+            ['aarch64-apple-ios', 'aarch64-apple-ios-sim', 'aarch64-apple-darwin'],
+            [triple for triple, _, _ in parallel_ci.apple_targets(pr_build=True)],
+        )
+        self.assertEqual(
+            [('arm64', 'aarch64-linux-android'), ('x86_64', 'x86_64-linux-android'), ('armv7', 'armv7-linux-androideabi')],
+            parallel_ci.android_targets(pr_build=False),
+        )
+        self.assertEqual(
+            [('arm64', 'aarch64-linux-android'), ('x86_64', 'x86_64-linux-android')],
+            parallel_ci.android_targets(pr_build=True),
+        )
+
+    def test_slice_overlays_isolate_single_targets_and_disable_desktop_pack(self):
+        ios_overlay = parallel_ci.apple_slice_overlay('ios', 'arm64')
+        self.assertIn('include_macos = false', ios_overlay)
+        self.assertIn('ios_architectures = ["arm64"]', ios_overlay)
+        self.assertIn('simulator_architectures = []', ios_overlay)
+        mac_overlay = parallel_ci.apple_slice_overlay('macos', 'x86_64')
+        self.assertIn('include_macos = true', mac_overlay)
+        self.assertIn('macos_architectures = ["x86_64"]', mac_overlay)
+        pack_overlay = parallel_ci.android_pack_overlay(pr_build=True)
+        self.assertIn('architectures = ["arm64", "x86_64"]', pack_overlay)
+        self.assertIn('[targets.android.kotlin.desktop_pack]\nenabled = false', pack_overlay)
+
+    def test_parse_native_static_libs_and_desktop_jni_args(self):
+        stderr = (
+            'warning: unrelated\n'
+            'note: Link against the following native artifacts when linking against this static library.\n'
+            'note: native-static-libs: -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc\n'
+        )
+        libs = parallel_ci.parse_native_static_libs(stderr)
+        self.assertEqual(['-lgcc_s', '-lutil', '-lrt', '-lpthread', '-lm', '-ldl', '-lc'], libs)
+        args = parallel_ci.desktop_jni_linker_args(
+            '/out/libbark_bolt_ffi_jni.so',
+            '/jni/jni_glue.c',
+            '/target/libbark_bolt_ffi.a',
+            '/jni',
+            '/jdk17',
+            libs,
+        )
+        self.assertIn('-Wl,--whole-archive', args)
+        self.assertIn('-Wl,--no-whole-archive', args)
+        self.assertIn('-Wl,--no-undefined', args)
+        self.assertIn('-Wl,--strip-all', args)
+        self.assertIn('-Wl,-rpath,$ORIGIN', args)
+        self.assertIn('-I/jdk17/include/linux', args)
+
+    def test_regtest_stack_specs_and_rust_lane_partitioning_are_disjoint(self):
+        stacks = parallel_ci.regtest_stack_specs('ci-run-1', 6)
+        self.assertEqual(6, len(stacks))
+        self.assertEqual(6, len({s['name'] for s in stacks}))
+        self.assertEqual(6, len({s['bitcoin_port'] for s in stacks}))
+        self.assertEqual(6, len({s['ark_port'] for s in stacks}))
+        jsonl = '\n'.join([
+            json.dumps({'reason': 'compiler-artifact', 'profile': {'test': True}, 'executable': '/t/bark_bolt_ffi-111'}),
+            json.dumps({'reason': 'compiler-artifact', 'profile': {'test': True}, 'executable': '/t/exit_estimate-222'}),
+            json.dumps({'reason': 'compiler-artifact', 'profile': {'test': True}, 'executable': '/t/payments-333'}),
+            json.dumps({'reason': 'compiler-artifact', 'profile': {'test': True}, 'executable': '/t/prepared_board-444'}),
+            json.dumps({'reason': 'compiler-artifact', 'profile': {'test': True}, 'executable': '/t/prepared_onchain-555'}),
+            json.dumps({'reason': 'compiler-artifact', 'profile': {'test': False}, 'executable': '/t/ignored'}),
+        ])
+        bins = parallel_ci.discover_rust_test_binaries(jsonl)
+        lanes = parallel_ci.partition_rust_test_lanes(bins)
+        self.assertEqual(3, len(lanes))
+        self.assertEqual(sorted(bins), sorted(exe for lane in lanes for exe in lane))
+
+    def test_hardlink_or_copy_replaces_existing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / 'slice/lib.a'
+            dst = root / 'target/lib.a'
+            src.parent.mkdir()
+            src.write_bytes(b'new-archive')
+            dst.parent.mkdir()
+            dst.write_bytes(b'old-archive')
+            parallel_ci.hardlink_or_copy(src, dst)
+            self.assertEqual(b'new-archive', dst.read_bytes())
+
+    def test_app_regtest_skip_setup_omits_setup_everything(self):
+        with patch.object(app_regtest, 'run', return_value='') as mock_run, \
+             patch.object(app_regtest, 'smoke'), \
+             patch.object(app_regtest.App, 'command', return_value={'ok': False, 'error': 'unreachable'}), \
+             patch('sys.argv', ['app-regtest.py', '--platform', 'android', '--skip-setup']):
+            app_regtest.main()
+        called_cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertFalse(any('setup-everything' in cmd for cmd in called_cmds))
 
 
 if __name__ == '__main__':

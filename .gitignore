@@ -37,4 +37,7 @@ xcuserdata/
 .impeccable/review/
 .kotlin/
 artifacts/
+target-slices/
+emulator.log
+regtest.log
 **/__pycache__/

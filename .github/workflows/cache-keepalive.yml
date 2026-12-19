@@ -1,0 +1,42 @@
+name: CI cache keepalive
+on:
+  schedule:
+    # Touch main branch caches every 5 days so Blacksmith's 7-day idle eviction never fires.
+    - cron: '0 6 */5 * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  touch-caches:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Prepare extraction paths for cross-OS cache touch
+        run: |
+          sudo mkdir -p /Users/runner
+          sudo chown "$(id -u):$(id -g)" /Users/runner
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo
+          key: v1-keepalive-rust-never-match
+          restore-keys: |
+            v1-rust-rust-Linux-x64-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo
+          key: v1-keepalive-android-never-match
+          restore-keys: |
+            v1-rust-android-Linux-x64-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: /Users/runner
+          key: v1-keepalive-apple-never-match
+          restore-keys: |
+            v1-rust-apple-Darwin-arm64-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches
+          key: v1-keepalive-gradle-never-match
+          restore-keys: |
+            v1-gradle-Linux-

@@ -192,6 +192,7 @@ def main():
     parser.add_argument('--run-id', default='integration-' + str(int(time.time())))
     parser.add_argument('--action', help='Execute one debug command instead of the full acceptance sequence')
     parser.add_argument('--extended', action='store_true')
+    parser.add_argument('--skip-setup', action='store_true', help='Assume the RegTest stack is already started and funded')
     parser.add_argument('--request', default='{}', help='JSON values for a single action')
     options = parser.parse_args()
     apps = []
@@ -208,7 +209,8 @@ def main():
         for app in apps:
             app.command(options.action, **json.loads(options.request))
         return
-    print(run([str(ROOT / 'scripts/ark-dev.sh'), 'setup-everything'], timeout=900), flush=True)
+    if not options.skip_setup:
+        print(run([str(ROOT / 'scripts/ark-dev.sh'), 'setup-everything'], timeout=900), flush=True)
     smoke(apps)
     if options.extended:
         extended(apps)
