@@ -4,20 +4,20 @@
 
 ### Baseline measurements
 
-Recent hosted CI runs on `smolcars/bark-bolt-ffi`:
+Recent hosted CI runs on `smolcars/bark-bolt-ffi` (Blacksmith costs computed using whole-minute billing):
 
-- Main push `50405064015` (Dec 18): **28.0 min** wall time (~$2.25/run):
-  - `apple` (`blacksmith-6vcpu-macos-15`): 27.4 min ($2.19) — throttled by global
+- Main push `50405064015` (Dec 18): **28.0 min** wall time (~$2.31/run Blacksmith):
+  - `apple` (`blacksmith-6vcpu-macos-15`): 27.4 min (28 billed min @ $0.08 = $2.24) — throttled by global
     `CARGO_BUILD_JOBS: 2`, 0% cache hit due to 7-day Blacksmith cache eviction +
     `save-if: main`, 5 targets compiled sequentially (23.8 min).
   - `android-build` (`linux-blixt-europe` VPS): 17.1 min (5.6m Android ABIs, 4.0m
     Linux desktop Rust linking unused `cdylib` with GNU `ld.bfd`, 4.0m Gradle
     `--no-daemon`, 2.5m single-threaded Python gzip).
-  - `android` (`blacksmith-4vcpu-ubuntu-2404`): 8.1 min ($0.06) — 2.3m artifact
+  - `android` (`blacksmith-4vcpu-ubuntu-2404`): 8.1 min (9 billed min @ $0.008 = $0.072) — 2.3m artifact
     download, 41s Docker RegTest startup, 103s serial Rust tests, 152s serial
     emulator + two JVM passes + redundant `setup-everything`, 21s `down --volumes`.
-- PR `50401435620` (Dec 18, warm VPS): **23.4 min** (~$1.41/run); PR `50379441565`
-  (cold VPS): **41.6 min** (~$1.53/run).
+- PR `50401435620` (Dec 18, warm VPS): **23.4 min** (~$1.42/run Blacksmith); PR `50379441565`
+  (cold VPS): **41.6 min** (~$1.58/run Blacksmith).
 
 Local Apple M4 measurements of `bark-bolt-ffi`:
 - Cold release build (1 target, `JOBS=6`): 134.4s (vs ~285s at `JOBS=2`).
@@ -124,7 +124,7 @@ Local Apple M4 measurements of `bark-bolt-ffi`:
   - **Total wall time**: **3m 04s** (`15:49:36Z` → `15:52:40Z`), **~$0.69/run** (vs 23m 24s / ~$1.42 warm PR baseline, 28m 00s / ~$2.31 main baseline, 41m 36s / ~$1.58 cold PR baseline — **7.6x–13.6x faster** and **2.1x–3.3x cheaper**).
   - `rust` (`blacksmith-8vcpu-ubuntu-2404`, job `155843069678`): **50s** (~$0.016; cache restored in 3s; fmt, clippy, cargo test, 25 Python tests, shellcheck, ark-dev.sh).
   - `android` (`blacksmith-32vcpu-ubuntu-2404`, job `155843069810`): **2m 42s** (~$0.192; 1,789 MB Rust cache restored in 8s, 673 MB Gradle cache restored in 3s; parallel builds 52.9s, link 3.5s, Gradle P2 8.7s, emulator boot 56.3s + 6 RegTest stacks 57.6s with 0.0s extra wait; all 6 live RegTest lanes in 44.2s covering 2/2 Android instrumentation, Android app live smoke, 143/143 Rust tests, 19/19 unpacked + 19/19 packaged JVM tests, 19/19 offline JVM tests, 210/83/31/2 API parity, 16 KB alignment, AAR/JAR/POM/APK checks).
-  - `apple` (`blacksmith-12vcpu-macos-15`, job `155843069870`): **2m 39s** (~$0.480; 1,432 MB Rust cache restored in 11s; 3 release slices + Swift bindgen + XCFramework pack 1m 21s; parallel `swift-artifact.py --check-build` + 20 Swift contract tests + `xcodebuild test` 3 unit + 1 UI test in 27s).
+  - `apple` (`blacksmith-12vcpu-macos-15`, job `155843069870`): **2m 39s** (~$0.480; 1,432 MB Rust cache restored in 11s; 3 release slices + Swift bindgen + XCFramework pack 1m 21s; parallel `swift-artifact.py --check-build` + 20 Swift contract tests [12 offline passed, 8 RegTest-gated skipped, matching prior CI] + `xcodebuild test` 3 unit + 1 UI test in 27s).
 
 ### Remaining limits (post-merge)
 - Full 5-slice Apple (`+ x86_64-apple-ios`, `x86_64-apple-darwin`) and 3-ABI Android (`+ armv7-linux-androideabi`) matrix build executes on `push` to `main` / `v*` tags after merge.
