@@ -9,7 +9,7 @@ description = "Swift and Kotlin bindings for the Bark wallet, using BoltFFI."
 
 [lib]
 name = "bark_bolt_ffi"
-crate-type = ["lib", "staticlib", "cdylib"]
+crate-type = ["lib", "staticlib"]
 
 [dependencies.ark]
 package = "ark-lib"

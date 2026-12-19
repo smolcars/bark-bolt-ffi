@@ -81,6 +81,23 @@ different claims. Record them separately; do not mark one from evidence of anoth
 
 ## Tasks
 
+### 37 — Parallel Blacksmith CI builds (10x speedup at lower cost)
+
+**Engineering plan and affected paths:** [Parallel Blacksmith CI](plans/37-fast-parallel-ci.md),
+`Cargo.toml` (drop unused `cdylib`), `scripts/ci-build-parallel.py`,
+`scripts/app-regtest.py` (`--skip-setup`), `.github/workflows/ci.yml`
+(`blacksmith-8vcpu-ubuntu-2404` for `rust`, unified `blacksmith-32vcpu-ubuntu-2404`
+for `android`, `blacksmith-12vcpu-macos-15` for `apple`),
+`.github/workflows/cache-keepalive.yml`, `tests/python/test_tooling.py`, and `README.md`.
+Preserves all Rust wallet/persistence/validation behavior, release profiles, ABI matrices,
+verification gates, and release artifact layouts.
+
+- [x] Drop unused `cdylib` and implement parallel target build/pack and parallel RegTest orchestration (`scripts/ci-build-parallel.py`, `scripts/app-regtest.py --skip-setup`, `scripts/swift-artifact.py` provenance).
+- [x] Update `.github/workflows/ci.yml` and add `.github/workflows/cache-keepalive.yml`.
+- [x] Pass local Rust, Python (25/25), shell, YAML, and parallel Apple build/contract checks (`76.9s` warm 3-slice local build).
+- [x] Pass hosted PR CI cold ([`50502856438`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50502856438) `rust` 1m 43s / `apple` 5m 55s; [`50506446759`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50506446759) attempt 1 `android` 5m 24s) and warm end-to-end ([`50506446759`](https://github.com/smolcars/bark-bolt-ffi/actions/runs/50506446759) attempt 2: **3m 04s** total, ~$0.69/run — `rust` 50s, `android` 2m 42s with all 6 live RegTest lanes in 44.2s, `apple` 2m 39s; 7.6x–13.6x faster and 2.1x–3.3x cheaper than baseline).
+- [ ] Post-merge verification on `main`: confirm full 5-slice Apple + 3-ABI Android `main` push run and run `.github/workflows/cache-keepalive.yml` via `workflow_dispatch`.
+
 ### 36 — Bark 0.9.3
 
 **Engineering plan and affected paths**
