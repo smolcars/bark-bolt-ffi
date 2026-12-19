@@ -27,7 +27,7 @@ jobs:
       - name: Install Rust and tooling prerequisites
         run: |
           set -euo pipefail
-          (sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake pkg-config libssl-dev jq shellcheck) &
+          (sudo apt-get update && sudo apt-get install -y protobuf-compiler cmake pkg-config libssl-dev just jq shellcheck) &
           pid_apt=$!
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy &
           pid_rust=$!
